@@ -20,6 +20,7 @@
       <div class="menu-subtitle">Football Legends</div>
       <div class="menu-buttons">
         <button class="btn btn-primary" id="btn-play">▶ &nbsp; PLAY</button>
+        <button class="btn btn-multiplayer" id="btn-multiplayer">⚡ MULTIPLAYER</button>
         <button class="btn btn-secondary" id="btn-chars">CHARACTERS</button>
       </div>
     </div>
@@ -184,9 +185,125 @@
     <div class="kickoff-text" id="kickoff-text">KICK-OFF!</div>
   </div>
 
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <!-- MULTIPLAYER MENU                                         -->
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <div id="screen-multiplayer" class="screen">
+    <div class="mp-panel">
+      <button class="btn btn-back" id="mp-btn-back">← BACK</button>
+      <div class="mp-header">
+        <div class="mp-icon">⚡</div>
+        <h2 class="mp-title">MULTIPLAYER</h2>
+        <p class="mp-desc">Play with friends · min 2 players</p>
+      </div>
+
+      <div class="mp-name-block">
+        <label class="mp-label">YOUR NAME</label>
+        <input type="text" id="mp-name-input" class="mp-input" maxlength="16" placeholder="Enter your name…" autocomplete="off" />
+      </div>
+
+      <div class="mp-divider-row"><span>CREATE A NEW LOBBY</span></div>
+      <button class="btn btn-primary mp-btn-wide" id="mp-btn-create">➕ CREATE LOBBY</button>
+
+      <div class="mp-divider-row"><span>JOIN EXISTING LOBBY</span></div>
+      <div class="mp-join-row">
+        <input type="text" id="mp-code-input" class="mp-input mp-code-input" maxlength="6"
+               placeholder="LOBBY CODE" autocomplete="off" />
+        <button class="btn btn-secondary" id="mp-btn-join">JOIN →</button>
+      </div>
+
+      <div class="mp-error-msg" id="mp-error-msg" style="display:none"></div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <!-- LOBBY SCREEN                                             -->
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <div id="screen-lobby" class="screen">
+    <div class="lobby-wrap">
+
+      <!-- Header -->
+      <div class="lobby-header">
+        <button class="btn btn-back" id="lobby-btn-back">← LEAVE</button>
+        <div class="lobby-title-row">
+          <span class="lobby-title-text" id="lobby-title">LOBBY</span>
+          <span class="lobby-player-count" id="lobby-player-count">0/5</span>
+        </div>
+        <div class="lobby-code-block">
+          <span class="lobby-code-label">CODE</span>
+          <span class="lobby-code-val" id="lobby-code-val">——</span>
+          <button class="lobby-copy-btn" id="lobby-copy-btn" title="Copy code">📋</button>
+        </div>
+      </div>
+
+      <!-- ── Phase: Waiting ── -->
+      <div class="lobby-phase" id="lobby-phase-waiting">
+        <div class="lobby-players-section">
+          <div class="section-title">PLAYERS</div>
+          <div class="lobby-players-list" id="lobby-players"></div>
+        </div>
+
+        <div class="lobby-status-line" id="lobby-status-msg">Waiting…</div>
+
+        <div class="lobby-draft-options" id="lobby-draft-options" style="display:none">
+          <div class="section-title" style="margin-bottom:0.75rem">START — CHOOSE DISTRIBUTION</div>
+          <div class="lobby-draft-btns">
+            <button class="btn btn-secondary draft-mode-btn" id="lobby-btn-random">
+              <span class="dmb-icon">🎲</span>
+              <span class="dmb-name">RANDOM</span>
+              <span class="dmb-desc">Chars randomly assigned</span>
+            </button>
+            <button class="btn btn-primary draft-mode-btn" id="lobby-btn-captain">
+              <span class="dmb-icon">⚔</span>
+              <span class="dmb-name">CAPTAIN DRAFT</span>
+              <span class="dmb-desc">Captains pick via RPS</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Phase: RPS ── -->
+      <div class="lobby-phase" id="lobby-phase-rps" style="display:none">
+        <div class="rps-wrap">
+          <div class="rps-heading">ROCK · PAPER · SCISSORS</div>
+          <div class="rps-subtitle" id="rps-subtitle-text">Captains choose!</div>
+          <div class="rps-captains-row" id="rps-captains"></div>
+          <div class="rps-choice-btns" id="rps-choice-btns" style="display:none">
+            <button class="rps-btn" data-choice="rock">🪨<span>Rock</span></button>
+            <button class="rps-btn" data-choice="paper">📄<span>Paper</span></button>
+            <button class="rps-btn" data-choice="scissors">✂️<span>Scissors</span></button>
+          </div>
+          <div class="rps-result-banner" id="rps-result-banner" style="display:none"></div>
+        </div>
+      </div>
+
+      <!-- ── Phase: Draft ── -->
+      <div class="lobby-phase" id="lobby-phase-draft" style="display:none">
+        <div class="draft-wrap">
+          <div class="draft-picker-bar" id="draft-picker-label">Drafting…</div>
+
+          <div class="draft-two-col">
+            <div class="draft-col">
+              <div class="section-title">ASSIGNMENTS</div>
+              <div class="draft-assignments" id="draft-assignments"></div>
+            </div>
+            <div class="draft-col">
+              <div class="section-title" id="draft-chars-label">Available characters:</div>
+              <div class="draft-char-grid" id="draft-char-grid"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lobby-error-msg" id="lobby-error-msg" style="display:none"></div>
+    </div>
+  </div>
+
   <!-- Scripts -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="js/characters.js"></script>
   <script src="js/render3d.js"></script>
+  <script src="js/multiplayer.js"></script>
   <script src="js/game.js"></script>
 
 </body>

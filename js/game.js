@@ -49,9 +49,10 @@ const CLR = {
 };
 
 // ── STATE ─────────────────────────────────────────────────────
-let appState = 'menu';     // menu | select | game | gameover | pause
+let appState = 'menu';     // menu | select | multiplayer | lobby | game | gameover | pause
 let selectedCharId = null;
 let prevState = null;
+let mpGameConfig = null;   // set when starting a multiplayer game
 
 // Game runtime (populated in startGame)
 let G = null;
@@ -75,11 +76,13 @@ const touchState = {
 window.addEventListener('load', () => {
   els = {
     screens: {
-      menu:     document.getElementById('screen-menu'),
-      select:   document.getElementById('screen-select'),
-      game:     document.getElementById('screen-game'),
-      gameover: document.getElementById('screen-gameover'),
-      pause:    document.getElementById('screen-pause')
+      menu:        document.getElementById('screen-menu'),
+      select:      document.getElementById('screen-select'),
+      multiplayer: document.getElementById('screen-multiplayer'),
+      lobby:       document.getElementById('screen-lobby'),
+      game:        document.getElementById('screen-game'),
+      gameover:    document.getElementById('screen-gameover'),
+      pause:       document.getElementById('screen-pause')
     },
     charGrid:      document.getElementById('char-grid'),
     detailPanel:   document.getElementById('detail-panel'),
@@ -117,6 +120,7 @@ window.addEventListener('load', () => {
 
   setupEvents();
   setupTouchControls();
+  setupMultiplayerEvents();
   buildCharGrid();
   window.addEventListener('resize', () => { resize3D(); });
   window.addEventListener('orientationchange', () => setTimeout(resize3D, 100));
@@ -133,6 +137,78 @@ function showScreen(name) {
 }
 
 // ── EVENTS ────────────────────────────────────────────────────
+function setupMultiplayerEvents() {
+  // Main menu → multiplayer screen
+  document.getElementById('btn-multiplayer')?.addEventListener('click', () => {
+    mpClearErrors();
+    showScreen('multiplayer');
+  });
+
+  // Multiplayer back
+  document.getElementById('mp-btn-back')?.addEventListener('click', () => showScreen('menu'));
+
+  // Create lobby
+  document.getElementById('mp-btn-create')?.addEventListener('click', () => {
+    const name = document.getElementById('mp-name-input')?.value.trim();
+    if (!name) { mpShowMpError('Please enter your name.'); return; }
+    mpClearErrors();
+    showScreen('lobby');
+    mpCreate(name);
+  });
+
+  // Join lobby
+  document.getElementById('mp-btn-join')?.addEventListener('click', () => {
+    const name = document.getElementById('mp-name-input')?.value.trim();
+    const code = document.getElementById('mp-code-input')?.value.trim().toUpperCase();
+    if (!name) { mpShowMpError('Please enter your name.'); return; }
+    if (!code || code.length !== 6) { mpShowMpError('Enter a valid 6-character lobby code.'); return; }
+    mpClearErrors();
+    mpJoin(name, code);
+  });
+
+  // Allow Enter key to join
+  document.getElementById('mp-code-input')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('mp-btn-join')?.click();
+  });
+
+  // Lobby leave
+  document.getElementById('lobby-btn-back')?.addEventListener('click', () => {
+    mpLeave();
+    showScreen('menu');
+  });
+
+  // Copy lobby code
+  document.getElementById('lobby-copy-btn')?.addEventListener('click', () => {
+    const code = document.getElementById('lobby-code-val')?.textContent;
+    if (code && navigator.clipboard) {
+      navigator.clipboard.writeText(code).then(() => {
+        const btn = document.getElementById('lobby-copy-btn');
+        if (btn) { btn.textContent = '✅'; setTimeout(() => { btn.textContent = '📋'; }, 1500); }
+      });
+    }
+  });
+
+  // Draft mode buttons (host only)
+  document.getElementById('lobby-btn-random')?.addEventListener('click', () => mpHostStartDraft('random'));
+  document.getElementById('lobby-btn-captain')?.addEventListener('click', () => mpHostStartDraft('captain'));
+
+  // RPS choice buttons
+  document.querySelectorAll('.rps-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const choice = btn.dataset.choice;
+      if (!choice) return;
+      if (MP.isHost) {
+        mpHostReceive({ type: 'rps_choice', choice }, MP.localPeerId);
+      } else {
+        mpSendToHost({ type: 'rps_choice', choice });
+        // Locally mark as chosen (without revealing)
+        MP.rpsChoices[MP.localPeerId] = '__chosen__';
+        mpRenderRPS();
+      }
+    });
+  });
+}
+
 function setupEvents() {
   els.btnPlay.addEventListener('click', () => showScreen('select'));
   els.btnChars.addEventListener('click', () => showScreen('select'));
@@ -151,6 +227,7 @@ function setupEvents() {
   els.btnResume.addEventListener('click', resumeGame);
   els.btnQuit.addEventListener('click', () => {
     if (G) G = null;
+    if (mpGameConfig?.multiplayer) { mpStopSync(); mpLeave(); mpGameConfig = null; }
     showScreen('menu');
   });
 
@@ -456,32 +533,36 @@ function drawCharacterAvatar(ctx2, c, cx, cy, r, colored) {
 }
 
 // ── START GAME ────────────────────────────────────────────────
-function startGame(charId) {
+function startGame(charId, mpConfig) {
+  mpGameConfig = mpConfig || null;
+
   const charData = CHARACTERS.find(c => c.id === charId);
   if (!charData) return;
 
   cleanup3D();
-  G = buildGameState(charData);
+  G = buildGameState(charData, mpGameConfig);
+
+  const pChar = G.playerObj?.charData || charData;
 
   // Update HUD labels
-  els.pHudNum.textContent  = '#' + charData.id;
-  els.pHudName.textContent = charData.name;
-  els.pHudRole.textContent = ROLES[charData.role].label;
-  els.specialName.textContent  = charData.abilities.special.name;
-  els.ultimateName.textContent = charData.abilities.ultimate.name;
-  els.ctrlSpecialName.textContent  = charData.abilities.special.name;
-  els.ctrlUltimateName.textContent = charData.abilities.ultimate.name;
+  els.pHudNum.textContent  = '#' + pChar.id;
+  els.pHudName.textContent = pChar.name;
+  els.pHudRole.textContent = ROLES[pChar.role].label;
+  els.specialName.textContent  = pChar.abilities.special.name;
+  els.ultimateName.textContent = pChar.abilities.ultimate.name;
+  els.ctrlSpecialName.textContent  = pChar.abilities.special.name;
+  els.ctrlUltimateName.textContent = pChar.abilities.ultimate.name;
 
   const camIndicator = document.getElementById('cam-view-indicator');
   if (camIndicator) camIndicator.textContent = '3RD PERSON';
 
   showScreen('game');
-  // Init 3D after the container is visible so dimensions are correct
   setTimeout(() => {
     init3D();
     resize3D();
     requestAnimationFrame(gameLoop);
     showKickoff('KICK-OFF!');
+    if (mpGameConfig?.multiplayer) mpStartSync();
   }, 50);
 }
 
@@ -500,7 +581,8 @@ function resumeGame() {
 }
 
 // ── BUILD INITIAL GAME STATE ──────────────────────────────────
-function buildGameState(charData) {
+function buildGameState(charData, mpConfig) {
+  const isMP = mpConfig?.multiplayer === true;
   const numPlayers = 10; // 5v5
   const mapScale = numPlayers / 2 + 1;
   const fw = FIELD.logicalW * mapScale;
@@ -508,19 +590,12 @@ function buildGameState(charData) {
   const cx = fw / 2;
   const cy = fh / 2;
 
-  // Deep-clone abilities so they don't mutate the CHARACTERS array
-  const abilities = {
-    special: { ...charData.abilities.special, charge: 0, active: false, activeTimer: 0, cooldown: 0 },
-    ultimate:{ ...charData.abilities.ultimate, charge: 0, active: false, activeTimer: 0, autosavesLeft: 0 }
-  };
-
-  // Team formations: 1-2-1 (GK, 2 mid, 1 fwd) simplified
   const homePositions = [
-    { x: cx * 0.22, y: cy },                        // GK (always slot 0)
-    { x: cx * 0.6,  y: cy - fh * 0.22 },            // def-left
-    { x: cx * 0.6,  y: cy + fh * 0.22 },            // def-right
-    { x: cx * 0.9,  y: cy },                        // mid-center
-    { x: cx * 1.15, y: cy }                         // attacker
+    { x: cx * 0.22, y: cy },
+    { x: cx * 0.6,  y: cy - fh * 0.22 },
+    { x: cx * 0.6,  y: cy + fh * 0.22 },
+    { x: cx * 0.9,  y: cy },
+    { x: cx * 1.15, y: cy }
   ];
   const awayPositions = [
     { x: fw - cx * 0.22, y: cy },
@@ -530,63 +605,89 @@ function buildGameState(charData) {
     { x: fw - cx * 1.15, y: cy }
   ];
 
-  const homeTeam = homePositions.map((p, i) => {
-    const isPlayer = (charData.id - 1) % 5 === i; // put player character in a slot
+  // ── Single-player: pick slot by role ──────────────────────
+  const roleSlot = { GK: 0, DEF: 1, MID: 3, ATK: 4 };
+  let pSlot = roleSlot[charData.role] ?? 4;
+
+  // ── Multiplayer: assign humans to slots ───────────────────
+  const slotToHuman = {}; // slotIdx -> {peerId, name, charData}
+  if (isMP) {
+    const roleSlotPool = { GK: [0], DEF: [1, 2], MID: [3], ATK: [4] };
+    const usedSlots = new Set();
+    mpConfig.players.forEach(mp => {
+      const cId = mpConfig.assignments[mp.peerId];
+      const c = CHARACTERS.find(ch => ch.id === cId);
+      if (!c) return;
+      const pool = roleSlotPool[c.role] || [4];
+      let placed = false;
+      for (const s of pool) {
+        if (!usedSlots.has(s)) { slotToHuman[s] = { peerId: mp.peerId, name: mp.name, charData: c }; usedSlots.add(s); placed = true; break; }
+      }
+      if (!placed) {
+        for (let s = 0; s < 5; s++) {
+          if (!usedSlots.has(s)) { slotToHuman[s] = { peerId: mp.peerId, name: mp.name, charData: c }; usedSlots.add(s); break; }
+        }
+      }
+    });
+    const localEntry = Object.entries(slotToHuman).find(([, v]) => v.peerId === mpConfig.localPeerId);
+    pSlot = localEntry ? parseInt(localEntry[0]) : 4;
+    charData = slotToHuman[pSlot]?.charData || charData;
+  }
+
+  function makeAbilitiesFor(c) {
     return {
-      id: i,
-      team: 0,
-      x: p.x, y: p.y,
-      vx: 0, vy: 0,
+      special:  { ...c.abilities.special,  charge: 0, active: false, activeTimer: 0, cooldown: 0 },
+      ultimate: { ...c.abilities.ultimate, charge: 0, active: false, activeTimer: 0, autosavesLeft: 0 }
+    };
+  }
+
+  const homeTeam = homePositions.map((p, i) => {
+    let isPlayer = false, isRemotePlayer = false, mpPeerId = null;
+    let pCharData = null;
+
+    if (isMP) {
+      const h = slotToHuman[i];
+      if (h) {
+        mpPeerId = h.peerId;
+        pCharData = h.charData;
+        if (h.peerId === mpConfig.localPeerId) isPlayer = true;
+        else isRemotePlayer = true;
+      }
+    } else {
+      isPlayer = (i === pSlot);
+      if (isPlayer) pCharData = charData;
+    }
+
+    const abilities = pCharData ? makeAbilitiesFor(pCharData) : null;
+    const spd = pCharData
+      ? (pCharData.stats.speed / 100) * PHYS.playerSpeed * mapScale * (isPlayer ? 1 : 0.92)
+      : PHYS.playerSpeed * mapScale * 0.88;
+
+    return {
+      id: i, team: 0,
+      x: p.x, y: p.y, vx: 0, vy: 0,
       role: i === 0 ? 'GK' : (i < 3 ? 'DEF' : (i < 4 ? 'MID' : 'ATK')),
-      isPlayer,
-      hasBall: false,
-      kickCooldown: 0,
-      tackleCooldown: 0,
+      isPlayer, isRemotePlayer, mpPeerId,
+      hasBall: false, kickCooldown: 0, tackleCooldown: 0,
       aiTimer: Math.random() * MATCH.aiTickRate,
       aiTarget: { x: p.x, y: p.y },
-      speed: (charData.stats.speed / 100) * PHYS.playerSpeed * mapScale * (isPlayer ? 1 : 0.88),
-      abilities: isPlayer ? abilities : null,
-      charData: isPlayer ? charData : null,
-      // GK auto-save state
-      autosaves: 0,
-      // Effect flags
-      speedBoostTimer: 0,
-      ironWallTimer: 0,
-      // Visual
-      flash: 0,
-      name: isPlayer ? charData.name : ['Teammate', 'Sidekick', 'Ally', 'Support'][i % 4]
+      speed: spd, abilities, charData: pCharData,
+      autosaves: 0, speedBoostTimer: 0, ironWallTimer: 0, flash: 0,
+      name: pCharData ? pCharData.name : ['Teammate', 'Sidekick', 'Ally', 'Support'][i % 4]
     };
   });
 
-  // Force player into slot 0 if GK, otherwise slot 4 if ATK, etc.
-  // Simple override: always slot based on role
-  const roleSlot = { GK: 0, DEF: 1, MID: 3, ATK: 4 };
-  const pSlot = roleSlot[charData.role] ?? 4;
-  homeTeam.forEach(p => p.isPlayer = false);
-  homeTeam[pSlot].isPlayer = true;
-  homeTeam[pSlot].abilities = abilities;
-  homeTeam[pSlot].charData = charData;
-  homeTeam[pSlot].speed = (charData.stats.speed / 100) * PHYS.playerSpeed * mapScale;
-
   const awayTeam = awayPositions.map((p, i) => ({
-    id: i + 10,
-    team: 1,
-    x: p.x, y: p.y,
-    vx: 0, vy: 0,
+    id: i + 10, team: 1,
+    x: p.x, y: p.y, vx: 0, vy: 0,
     role: i === 0 ? 'GK' : (i < 3 ? 'DEF' : (i < 4 ? 'MID' : 'ATK')),
-    isPlayer: false,
-    hasBall: false,
-    kickCooldown: 0,
-    tackleCooldown: 0,
+    isPlayer: false, isRemotePlayer: false, mpPeerId: null,
+    hasBall: false, kickCooldown: 0, tackleCooldown: 0,
     aiTimer: Math.random() * MATCH.aiTickRate,
     aiTarget: { x: p.x, y: p.y },
     speed: PHYS.playerSpeed * mapScale * (0.82 + Math.random() * 0.12),
-    abilities: null,
-    charData: null,
-    speedBoostTimer: 0,
-    ironWallTimer: 0,
-    autosaves: 0,
-    flash: 0,
+    abilities: null, charData: null,
+    speedBoostTimer: 0, ironWallTimer: 0, autosaves: 0, flash: 0,
     name: ['Rivera', 'Santos', 'Costa', 'Perez', 'Gomez'][i]
   }));
 
@@ -598,23 +699,13 @@ function buildGameState(charData) {
     half: 1,
     timeLeft: MATCH.halfDuration,
     score: [0, 0],
-    allPlayers,
-    homeTeam,
-    awayTeam,
+    allPlayers, homeTeam, awayTeam,
     playerObj: homeTeam[pSlot],
     ball: { x: cx, y: cy, vx: 0, vy: 0 },
-    homeStart: { x: cx * 0.22, y: cy },
-    awayStart: { x: fw - cx * 0.22, y: cy },
-    fieldW: fw,
-    fieldH: fh,
-    mapScale,
-    possession: null,    // player with ball
-    kickoffTimer: 0,     // freeze timer after goal/half
-    goalFlashTimer: 0,
-    goalTeam: -1,
-    matchOver: false,
-    kickoffActive: false,
-    visPhase: 0          // alternating field stripe phase
+    fieldW: fw, fieldH: fh, mapScale,
+    possession: null,
+    kickoffTimer: 0, goalFlashTimer: 0, goalTeam: -1,
+    matchOver: false, kickoffActive: false, visPhase: 0
   };
 }
 
@@ -923,7 +1014,7 @@ function checkDribblePast(player) {
 // ── AI ────────────────────────────────────────────────────────
 function updateAI(dt) {
   G.allPlayers.forEach(p => {
-    if (p.isPlayer) return;
+    if (p.isPlayer || p.isRemotePlayer) return;
     p.aiTimer -= dt;
     if (p.aiTimer > 0) return;
     p.aiTimer = MATCH.aiTickRate + Math.random() * 0.04;
@@ -932,7 +1023,7 @@ function updateAI(dt) {
   });
 
   G.allPlayers.forEach(p => {
-    if (p.isPlayer) return;
+    if (p.isPlayer || p.isRemotePlayer) return;
     moveTowardTarget(p, dt);
     tryAIKick(p);
     if (p.kickCooldown > 0) p.kickCooldown -= dt;
@@ -1246,6 +1337,7 @@ function scoreGoal(team) {
   G.goalTeam = team;
   G.goalFlashTimer = MATCH.goalResetDelay;
   G.kickoffTimer = MATCH.goalResetDelay;
+  if (mpGameConfig?.multiplayer) mpBroadcastScore();
 
   // Show flash
   els.goalFlash.classList.add('show');
