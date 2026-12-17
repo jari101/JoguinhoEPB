@@ -1,6 +1,11 @@
 // ============================================================
 // CHARACTER ROSTER - Camelias FC
+// ------------------------------------------------------------
+// Shared by the browser and the Node server (see constants.js
+// for how the wrapper at the bottom works).
 // ============================================================
+(function (root) {
+  'use strict';
 
 const ROLES = {
   GK:  { label: "Goalkeeper", abbr: "GK",  color: "#FFD700", ultimateTrigger: "block"   },
@@ -375,3 +380,8 @@ CHARACTERS.forEach(c => {
     }
   }
 });
+
+  const api = { ROLES, ROLE_ABILITIES, CHARACTERS, makeAbilities };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.Shared = Object.assign(root.Shared || {}, api);
+})(typeof globalThis !== 'undefined' ? globalThis : this);
