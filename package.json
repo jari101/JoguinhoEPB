@@ -1,0 +1,17 @@
+{
+  "name": "camelias-fc",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Camelias FC — 5-a-side 3D football with character abilities, bots and online multiplayer.",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "three": "0.134.0",
+    "ws": "^8.18.0"
+  }
+}

@@ -291,6 +291,16 @@ const UI = (function () {
     showScreen('gameover');
   }
 
+  // Online: characters a teammate already picked can't be chosen
+  function setTaken(ids) {
+    document.querySelectorAll('.char-card').forEach(el => {
+      const c = CHARACTERS.find(x => x.id === +el.dataset.id);
+      const taken = ids.includes(c.id);
+      el.classList.toggle('taken', taken);
+      el.disabled = !c.unlocked || taken;
+    });
+  }
+
   // ── SETTINGS ─────────────────────────────────────────────
   function bindSettings(settings, onChange) {
     const sens = $('set-sens'), inv = $('set-invert'), aim = $('set-aim'), hq = $('set-hq'), snd = $('set-sound');
@@ -310,7 +320,7 @@ const UI = (function () {
 
   return {
     showScreen, overlay, buildCharGrid, selectChar, refreshDetail, setupHud, updateHud,
-    drawMinimap, feed, showBanner, showGoal, showResult, fmtTime, bindSettings,
+    drawMinimap, feed, showBanner, showGoal, showResult, fmtTime, bindSettings, setTaken,
     onPreview: null,
     setPortraitProvider(fn) { portraitFor = fn; },
     get selectedCharId() { return selectedCharId; },

@@ -4,6 +4,8 @@
 // Offline: the browser runs shared/engine.js itself at a FIXED
 // 60 steps per second (so physics behaves the same on every PC)
 // and draws as fast as the screen allows.
+// Online: the server runs the match; js/net.js sends our controls
+// and gives us a smooth snapshot to draw every frame.
 // ============================================================
 const Game = (function () {
   'use strict';
@@ -23,10 +25,15 @@ const Game = (function () {
   let scorers = [];
   let myStats = null;
   let lastOpts = null;
+  let mode = 'offline';   // 'offline' | 'online'
+  let active = false;     // a match screen (or its result) is showing
+  let session = 0;        // changes every match, so old timers can tell they're stale
+  let netInfoT = 0;
 
   // ── START / STOP ──────────────────────────────────────────
   function startOffline(charId, opts = {}) {
     lastOpts = { charId, ...opts };
+    mode = 'offline';
     match = Engine.createMatch({
       humans: [{ key: 'local', name: 'You', charId, team: 0 }],
       halfDuration: opts.halfDuration || MATCH.defaultHalf,
@@ -36,12 +43,36 @@ const Game = (function () {
     localId = me.id;
     roster = Engine.roster(match);
     snap = Engine.snapshot(match);
+    beginSession(roster[localId]);
+  }
+
+  // m = the server's start message { roster, you, opts, code }
+  function startOnline(m) {
+    if (active) stop();
+    mode = 'online';
+    match = null;
+    roster = m.roster;
+    localId = m.you;
+    snap = null;
+    lastOpts = null;
+    beginSession(roster[localId]);
+  }
+
+  function beginSession(info) {
+    session++;
+    active = true;
     scorers = [];
-    myStats = CHARACTERS.find(c => c.id === charId).stats;
+    myStats = Engine.charById(info.charId).stats;
+    $('pause-note').hidden = mode !== 'online';
+    $('btn-resume').textContent = mode === 'online' ? 'Back to the match' : 'Resume';
+    $('btn-quit').textContent = mode === 'online' ? 'Leave room' : 'Quit match';
+    $('btn-play-again').textContent = mode === 'online' ? 'Back to lobby' : 'Play again';
+    $('btn-main-menu').textContent = mode === 'online' ? 'Leave room' : 'Main menu';
+    $('net-info').hidden = mode !== 'online';
 
     UI.showScreen('game');
-    UI.setupHud(me);
-    Input.reset(Engine.attackDir(me.team) > 0 ? Math.PI / 2 : -Math.PI / 2);
+    UI.setupHud(info);
+    Input.reset(Engine.attackDir(info.team) > 0 ? Math.PI / 2 : -Math.PI / 2);
     // Wait one frame so the game screen has its real size before WebGL starts.
     requestAnimationFrame(() => {
       Render3D.init($('game-canvas-container'));
@@ -63,7 +94,9 @@ const Game = (function () {
   function stop() {
     running = false;
     paused = false;
+    active = false;
     match = null;
+    session++;
     UI.overlay('pause-overlay', false);
     Input.releaseLock();
     Render3D.reset();
@@ -75,6 +108,7 @@ const Game = (function () {
     paused = true;
     Input.releaseLock();   // give the mouse back so menu buttons can be clicked
     UI.overlay('pause-overlay', true);
+    if (mode === 'online') Net.tick(0, idleInput(), [], true); // stop running while we're in the menu
   }
   function resume() {
     if (!running) return;
@@ -93,6 +127,7 @@ const Game = (function () {
     if (lastTs === null) lastTs = ts;
     const frameDt = Math.min(0.1, (ts - lastTs) / 1000);
     lastTs = ts;
+    if (mode === 'online') return onlineFrame(frameDt);
     if (paused) return;
     frame++;
 
@@ -113,6 +148,28 @@ const Game = (function () {
       handleEvents(Engine.drainEvents(match));
     }
     draw(frameDt);
+  }
+
+  // Online: the server plays the match; we send controls and draw its snapshots.
+  function onlineFrame(frameDt) {
+    frame++;
+    if (!snap) snap = Net.view(0);
+    if (!snap) return;                       // waiting for the first snapshot
+    let input = idleInput(), actions = [];
+    if (!paused) ({ input, actions } = Input.update(frameDt, { me: snap.players[localId], ball: snap.ball }));
+    Net.tick(frameDt, input, actions);
+    snap = Net.view(frameDt) || snap;
+    handleEvents(Net.drainEvents());
+    draw(frameDt);
+    if ((netInfoT -= frameDt) <= 0) {
+      netInfoT = 0.5;
+      const p = Net.ping;
+      $('net-info').textContent = `ROOM ${Online.code}` + (p !== null ? ` · ${p} ms` : '');
+      $('net-info').classList.toggle('slow', p !== null && p > 150);
+    }
+  }
+  function idleInput() {
+    return { mx: 0, mz: 0, sprint: false, charging: false, aimYaw: Input.camera.yaw, aimElev: 0.1 };
   }
 
   function draw(frameDt) {
@@ -155,7 +212,7 @@ const Game = (function () {
           const who = ev.scorer !== null ? nameOf(ev.scorer) : '';
           UI.showGoal(ev.team, (ev.ownGoal ? 'Own goal · ' : '') + who);
           UI.feed(`⚽ <b>${ev.ownGoal ? 'Own goal' : who}</b>${ev.assist !== null && ev.assist !== undefined ? ' · assist ' + nameOf(ev.assist) : ''}`, ev.team === 0 ? '' : 'away');
-          scorers.push(`${who}${ev.ownGoal ? ' (own goal)' : ''} — ${ev.team === 0 ? 'Camelias' : 'Rivals'} · ${match.half === 1 ? '1st' : '2nd'} half`);
+          scorers.push(`${who}${ev.ownGoal ? ' (own goal)' : ''} — ${ev.team === 0 ? 'Camelias' : 'Rivals'} · ${snap && snap.half === 2 ? '2nd' : '1st'} half`);
           Render3D.shake(0.6);
           Render3D.cheer(ev.team);
           Sfx.roar(true);
@@ -194,8 +251,9 @@ const Game = (function () {
           UI.showBanner('FULL TIME', 1800);
           Sfx.whistle(3);
           Sfx.roar(false);
+          const s = session;
           setTimeout(() => {
-            if (!match) return;
+            if (s !== session) return;   // the player already left this match
             running = false;
             Input.releaseLock();
             UI.showResult(ev.score, scorers, roster[localId].team);
@@ -232,23 +290,37 @@ const Game = (function () {
     document.addEventListener('click', e => { if (e.target.closest('.btn, .char-card')) Sfx.click(); });
 
     const on = (id, fn) => $(id).addEventListener('click', fn);
+    Online.bind();
     on('btn-play', () => UI.showScreen('select'));
     on('btn-chars', () => UI.showScreen('select'));
-    on('btn-online', () => UI.showBanner('Online play arrives in phase 5', 1800));
+    on('btn-online', () => Online.open());
     on('btn-settings', () => UI.overlay('settings-overlay', true));
-    on('btn-back', () => { UI.clearSelection(); $('btn-start').disabled = true; UI.showScreen('menu'); });
+    on('btn-back', () => {
+      if (Online.picking) return Online.endPick();
+      UI.clearSelection(); $('btn-start').disabled = true; UI.showScreen('menu');
+    });
     on('btn-start', () => {
       if (!UI.selectedCharId) return;
+      if (Online.picking) return Online.endPick(UI.selectedCharId);
       startOffline(UI.selectedCharId, { halfDuration: +$('opt-half').value, botSkill: +$('opt-diff').value });
     });
-    on('btn-play-again', () => { stop(); if (lastOpts) startOffline(lastOpts.charId, lastOpts); });
-    on('btn-main-menu', () => { stop(); UI.showScreen('menu'); });
+    on('btn-play-again', () => {
+      const wasOnline = mode === 'online';
+      stop();
+      if (wasOnline) Online.backToLobby();
+      else if (lastOpts) startOffline(lastOpts.charId, lastOpts);
+    });
+    on('btn-main-menu', () => { const wasOnline = mode === 'online'; stop(); if (wasOnline) Online.leave(); UI.showScreen('menu'); });
     on('btn-resume', resume);
     on('btn-pause-settings', () => UI.overlay('settings-overlay', true));
     on('btn-pause-help', () => UI.overlay('help-overlay', true));
     on('btn-settings-close', () => UI.overlay('settings-overlay', false));
     on('btn-help-close', () => UI.overlay('help-overlay', false));
-    on('btn-quit', () => { stop(); UI.showScreen('menu'); });
+    on('btn-quit', () => {
+      const wasOnline = mode === 'online';
+      stop();
+      if (wasOnline) { Online.leave(); Online.open(); } else UI.showScreen('menu');
+    });
     on('lock-msg', () => Input.requestLock());
     $('touch-pause-btn').addEventListener('touchstart', e => { e.preventDefault(); paused ? resume() : pause(); }, { passive: false });
 
@@ -267,7 +339,8 @@ const Game = (function () {
   window.addEventListener('load', boot);
 
   return {
-    startOffline, stop, pause, resume,
+    startOffline, startOnline, stop, pause, resume,
+    get isOnline() { return active && mode === 'online'; },
     get match() { return match; },
     get localId() { return localId; },
     get snap() { return snap; }

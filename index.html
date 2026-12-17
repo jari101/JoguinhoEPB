@@ -63,6 +63,83 @@
     </footer>
   </section>
 
+  <!-- ═══════════════════════ ONLINE ═══════════════════════ -->
+  <section id="screen-online" class="screen screen-online" aria-label="Play online">
+    <header class="topbar">
+      <button class="btn btn-ghost" id="btn-online-back">← Back</button>
+      <h2 id="online-title">Play online</h2>
+      <span class="topbar-spacer"></span>
+    </header>
+
+    <div class="online-body">
+      <!-- Step 1: connect, then create or join a room -->
+      <div class="panel online-connect" id="online-connect">
+        <label class="field">
+          <span>Your name</span>
+          <input id="on-name" maxlength="16" autocomplete="nickname" placeholder="Player" spellcheck="false">
+        </label>
+        <button class="btn btn-primary btn-lg" id="btn-create">Create a room</button>
+        <div class="or"><span>or join a friend</span></div>
+        <div class="join-row">
+          <input id="on-code" class="code-input" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code">
+          <button class="btn btn-secondary" id="btn-join">Join</button>
+        </div>
+        <details class="server-box">
+          <summary>Server</summary>
+          <label class="field">
+            <span>Address</span>
+            <input id="on-server" spellcheck="false" autocomplete="off" placeholder="ws://192.168.1.20:8080">
+          </label>
+          <p class="note">Online play needs the game server running on a computer (<code>npm start</code>).
+            Friends on the same Wi-Fi use the address it prints.</p>
+        </details>
+        <p class="online-msg" id="online-msg" role="status"></p>
+      </div>
+
+      <!-- Step 2: the room lobby -->
+      <div class="online-lobby" id="online-lobby" hidden>
+        <div class="panel lobby-head">
+          <div>
+            <p class="eyebrow">Room code · share it with friends</p>
+            <div class="room-code" id="room-code">----</div>
+          </div>
+          <button class="btn btn-ghost" id="btn-copy-code">Copy</button>
+        </div>
+        <div class="lobby-teams">
+          <div class="panel lobby-team home"><h3><i></i>Camelias</h3><ul id="team-0"></ul></div>
+          <div class="panel lobby-team away"><h3><i></i>Rivals</h3><ul id="team-1"></ul></div>
+        </div>
+        <div class="panel lobby-actions">
+          <div class="lobby-me">
+            <button class="btn btn-secondary" id="btn-pick">Choose player</button>
+            <button class="btn btn-ghost" id="btn-switch">Switch team</button>
+            <button class="btn btn-ghost btn-ready" id="btn-ready">Ready</button>
+          </div>
+          <div class="lobby-host" id="lobby-host" hidden>
+            <label>Half length
+              <select id="on-half">
+                <option value="180">3 min</option>
+                <option value="300">5 min</option>
+                <option value="600">10 min</option>
+                <option value="900">15 min</option>
+              </select>
+            </label>
+            <label>Bots
+              <select id="on-diff">
+                <option value="0.86">Easy</option>
+                <option value="0.96">Normal</option>
+                <option value="1.05">Hard</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" id="btn-online-start">Start match</button>
+          </div>
+          <p class="lobby-status" id="lobby-status"></p>
+          <p class="online-msg" id="lobby-msg" role="status"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ═══════════════════════ GAME ═══════════════════════ -->
   <section id="screen-game" class="screen screen-game" aria-label="Match">
     <div id="game-canvas-container" class="game-canvas"></div>
@@ -74,6 +151,7 @@
         <div class="sb-team away"><span>RIVALS</span><i class="sb-chip"></i></div>
       </div>
       <div class="sb-clock"><span id="timer-display">05:00</span><span id="half-label">1ST HALF</span></div>
+      <div class="net-info" id="net-info" hidden></div>
     </div>
 
     <canvas id="minimap" class="minimap" width="220" height="142" aria-hidden="true"></canvas>
@@ -155,6 +233,7 @@
   <div class="overlay" id="pause-overlay" role="dialog" aria-label="Paused">
     <div class="panel pause-panel">
       <h2>Paused</h2>
+      <p class="pause-note" id="pause-note" hidden>Online matches keep going while this menu is open.</p>
       <button class="btn btn-primary" id="btn-resume">Resume</button>
       <button class="btn btn-ghost" id="btn-pause-settings">Settings</button>
       <button class="btn btn-ghost" id="btn-pause-help">Controls</button>
@@ -226,6 +305,8 @@
   <script src="js/render3d.js"></script>
   <script src="js/input.js"></script>
   <script src="js/ui.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/online.js"></script>
   <script src="js/game.js"></script>
 
 </body>

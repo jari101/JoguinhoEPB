@@ -1517,6 +1517,7 @@
   // Dynamic info: changes every frame.
   function snapshot(m) {
     const b = m.ball;
+    const H = hooks();
     return {
       clock: r3(m.clock),
       phase: m.phase,
@@ -1542,6 +1543,10 @@
           anim: p.anim, animT: r2(p.animT),
           stamina: Math.round(p.stamina),
           sprinting: p.sprinting,
+          og: p.onGround,
+          lock: r2(p.lock),
+          // Final speed multiplier (buffs + abilities): lets an online client predict its own movement
+          spd: r2(p.speedMult * statMult(p, 'speed') * (H.speedFactor ? H.speedFactor(m, p, api) : 1)),
           sentOff: Math.ceil(p.sentOff),
           state: p.state,
           diveSide: p.diveSide,
