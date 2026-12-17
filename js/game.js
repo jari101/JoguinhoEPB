@@ -125,7 +125,8 @@ const Game = (function () {
       camMode: cam.mode,
       camDist: cam.dist,
       aim: Input.aimPreview(myStats),
-      charging: Input.charging ? Input.chargeLevel : 0
+      charging: Input.charging ? Input.chargeLevel : 0,
+      alphaFor
     });
     Render3D.render();
     UI.updateHud(snap, me, {
@@ -134,6 +135,12 @@ const Game = (function () {
     });
     if (frame % 3 === 0) UI.drawMinimap(snap, roster, localId, cam.yaw);
     $('lock-msg').classList.toggle('show', running && !paused && !Input.locked && !Input.fallbackMouse);
+  }
+
+  // Invisible players (Fantasma): faint for teammates, almost gone for enemies
+  function alphaFor(s) {
+    if (!s.fx || !s.fx.includes('ghost')) return 1;
+    return roster[s.id].team === roster[localId].team ? 0.4 : 0.07;
   }
 
   // ── EVENTS → HUD ──────────────────────────────────────────
@@ -164,6 +171,18 @@ const Game = (function () {
         case 'block': Sfx.save(); break;
         case 'bounce': Sfx.bounce(ev.v); break;
         case 'slide': Sfx.slide(); break;
+        case 'ability': {
+          const ult = ev.kind === 'ultimate';
+          UI.feed(`${ult ? '🌟' : '⚡'} <b>${nameOf(ev.id)}</b> · ${ev.name}`, ult ? 'gold' : kind(ev.id));
+          if (ev.id === localId) UI.showBanner(ev.name.toUpperCase(), 1300, ult);
+          Sfx.power(ev.kind);
+          break;
+        }
+        case 'abilityFail':
+          if (ev.id === localId) { UI.feed(`⛔ ${ev.reason}`, 'gold'); Sfx.denied(); }
+          break;
+        case 'note': UI.feed(ev.text, ev.team === 0 ? '' : 'away'); break;
+        case 'return': if (ev.id === localId) UI.showBanner('BACK ON THE PITCH', 1200); break;
         case 'kickoff':
           UI.showBanner('KICK-OFF!');
           Input.centerCamera();

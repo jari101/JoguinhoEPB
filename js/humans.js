@@ -323,6 +323,23 @@ const Humans = (function () {
     put(box(0.036, 0.007, 0.008), M.mouth, 0, -0.054, -0.001);
   }
 
+  // ── ABILITY EFFECT TEXTURES (shared) ──────────────────────
+  let pillarTex = null;
+  function getPillarTex() {
+    if (pillarTex) return pillarTex;
+    const c = document.createElement('canvas');
+    c.width = 4; c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createLinearGradient(0, 0, 0, 128);
+    gr.addColorStop(0, 'rgba(255,255,255,0)');
+    gr.addColorStop(0.6, 'rgba(255,255,255,0.35)');
+    gr.addColorStop(1, 'rgba(255,255,255,0.9)');
+    g.fillStyle = gr; g.fillRect(0, 0, 4, 128);
+    pillarTex = new THREE.CanvasTexture(c);
+    return pillarTex;
+  }
+  const FX_COL = { ult: '#ffc83d', sp: '#4d8bff', taunt: '#ff3b30', lock: '#a259ff' };
+
   // ── BUILD ONE PLAYER ──────────────────────────────────────
   // info = roster entry { id, team, role, charId, name, nick, human }
   // opts = { bare: true } for portraits (no ring / name tag)
@@ -465,6 +482,24 @@ const Humans = (function () {
       label.scale.set(0.72, 0.18, 1);
       label.renderOrder = 2;
       group.add(label);
+    }
+
+    // Ability effects: glowing ring, light pillar (ultimate), Wall circle
+    let aura = null, pillar = null, wallRing = null;
+    if (!opts.bare) {
+      const add = { transparent: true, depthWrite: false, side: THREE.DoubleSide };
+      aura = new THREE.Mesh(geo('aura', () => new THREE.RingGeometry(0.5, 0.95, 40)), new THREE.MeshBasicMaterial(Object.assign({ opacity: 0.7 }, add)));
+      aura.rotation.x = -Math.PI / 2;
+      aura.visible = false;
+      group.add(aura);
+      pillar = new THREE.Mesh(geo('pillar', () => { const g = new THREE.CylinderGeometry(0.55, 0.62, 2.4, 24, 1, true); g.translate(0, 1.2, 0); return g; }),
+        new THREE.MeshBasicMaterial(Object.assign({ map: getPillarTex(), color: col(FX_COL.ult), opacity: 0.55 }, add)));
+      pillar.visible = false;
+      group.add(pillar);
+      wallRing = new THREE.Mesh(geo('wallRing', () => new THREE.RingGeometry(4.75, 5, 72)), new THREE.MeshBasicMaterial(Object.assign({ color: col('#4d8bff'), opacity: 0.55 }, add)));
+      wallRing.rotation.x = -Math.PI / 2;
+      wallRing.visible = false;
+      group.add(wallRing);
     }
 
     // ── POSE STATE ──
@@ -730,9 +765,39 @@ const Humans = (function () {
 
       head.visible = !ctx.firstPerson;
 
+      // Ghost (Fantasma) and other see-through effects
+      const alphaNow = ctx.alpha !== undefined ? ctx.alpha : 1;
+      setAlpha(alphaNow);
+      const hidden = alphaNow < 0.3;
+
+      // Ability effects
+      const fx = s.fx || [];
+      if (aura) {
+        const c = fx.includes('taunted') ? FX_COL.taunt : fx.includes('ultOn') ? FX_COL.ult
+          : fx.includes('spOn') ? FX_COL.sp : fx.includes('abilityLock') ? FX_COL.lock : null;
+        aura.visible = !!c && !hidden && !benched;
+        if (aura.visible) {
+          aura.material.color.copy(col(c));
+          aura.position.set(s.x, 0.02, s.z);
+          aura.scale.setScalar(1 + Math.sin((ctx.clock || 0) * 6) * 0.1);
+          aura.material.opacity = c === FX_COL.lock ? 0.4 : 0.62;
+        }
+        pillar.visible = fx.includes('ultOn') && !hidden && !benched;
+        if (pillar.visible) {
+          pillar.position.set(s.x, 0, s.z);
+          pillar.material.opacity = 0.26 + Math.sin((ctx.clock || 0) * 4) * 0.08;
+          pillar.rotation.y += dt * 1.5;
+        }
+        wallRing.visible = fx.includes('wallAura') && !benched;
+        if (wallRing.visible) {
+          wallRing.position.set(s.x, 0.025, s.z);
+          wallRing.material.opacity = 0.45 + Math.sin((ctx.clock || 0) * 3) * 0.12;
+        }
+      }
+
       // Ring & name tag
       if (ring) {
-        ring.visible = !benched;
+        ring.visible = !benched && !hidden;
         ring.position.set(s.x, 0.016, s.z);
         if (ctx.isLocal) {
           ring.material.color.copy(col('#ffc83d'));
@@ -751,7 +816,7 @@ const Humans = (function () {
           a = clamp((d - 6) / 4, 0, 0.9);
         }
         label.material.opacity = a;
-        label.visible = !ctx.isLocal && !benched && a > 0.02;
+        label.visible = !ctx.isLocal && !benched && !hidden && a > 0.02;
       }
     }
 
@@ -792,6 +857,7 @@ const Humans = (function () {
       ownGeo.forEach(g => g.dispose());
       if (ring) ring.material.dispose();
       if (label) { label.material.map.dispose(); label.material.dispose(); }
+      if (aura) { aura.material.dispose(); pillar.material.dispose(); wallRing.material.dispose(); }
     }
 
     return { group, root, head, update, settle, setAlpha, silhouette, dispose, look };

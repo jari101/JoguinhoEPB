@@ -649,7 +649,13 @@
       let mag = hyp(mx, mz);
       if (mag > 1) { mx /= mag; mz /= mag; mag = 1; }
       if (p.lock > 0 || p.flags.frozen) { mx = mz = 0; mag = 0; }
-      if (p.flags.forcedMove) { mx = p.flags.forcedMove.x; mz = p.flags.forcedMove.z; mag = 1; }
+      if (p.flags.forcedMove) {
+        // Pulled (e.g. taunted): the pull wins, but the player keeps some of their own steering
+        const f = p.flags.forcedMove, k = f.k || 0.6;
+        mx = f.x * k + mx * (1 - k); mz = f.z * k + mz * (1 - k);
+        const h = hyp(mx, mz) || 1;
+        mag = Math.min(1, Math.max(0.5, h)); mx /= h; mz /= h;
+      }
 
       const owner = m.ball.owner === p.id;
       let speed = runSpeed(p) * mag;
@@ -714,6 +720,8 @@
           let dx = b.x - a.x, dz = b.z - a.z;
           let d = hyp(dx, dz);
           if (d >= minD) continue;
+          // "Phasing" players (an ability) walk straight through opponents.
+          if (a.team !== b.team && (a.flags.phase || b.flags.phase)) continue;
           if (d < 1e-4) { dx = 1; dz = 0; d = 1; }
           const push = (minD - d) / 2;
           const nx = dx / d, nz = dz / d;
@@ -881,6 +889,7 @@
           if (e.team === o.team || e.sentOff > 0 || !e.onGround || e.state !== 'normal' || e.lock > 0) continue;
           if (hyp(e.x - b.x, e.z - b.z) > PHYS.controlRadius * 0.95) continue;
           if (e.flags.noSteal) continue;
+          if (o.flags.ghost && !e.human) continue;   // bots can't see an invisible player
           const dribble = (o.stats.speed + o.stats.passing) / 200;
           const rate = PHYS.stealRate * (0.5 + e.stats.defense / 100) / (0.5 + dribble) *
             statMult(e, 'tackle') / statMult(o, 'tackleResist');
@@ -935,6 +944,7 @@
     if (gk.state === 'slide') return;
     if (b.pickupBlock.id === gk.id && m.clock < b.pickupBlock.until) return;
     if (!inOwnBox(gk.team, b.x, b.z, 0.5)) return;
+    if (H.canCatch && H.canCatch(m, gk, api) === false) return;
 
     const diving = gk.state === 'dive';
     const reach = (diving ? PHYS.gkDiveReach : PHYS.gkReach) * statMult(gk, 'reach');
@@ -1322,7 +1332,7 @@
     if (p.ai.target) moveToward(p, p.ai.target, p.ai.mode === 'chase' ? 0.1 : 0.6);
 
     // Slide in when chasing an opponent who has the ball.
-    if (p.ai.mode === 'chase' && owner && owner.team !== p.team && p.tackleCd <= 0 && p.state === 'normal') {
+    if (p.ai.mode === 'chase' && owner && owner.team !== p.team && !owner.flags.ghost && p.tackleCd <= 0 && p.state === 'normal') {
       const d = hyp(b.x - p.x, b.z - p.z);
       const ang = Math.abs(wrapAngle(yawOf(b.x - p.x, b.z - p.z) - p.facing));
       if (d < 2.4 && d > 1.0 && ang < 0.6 && Math.random() < dt * 0.8 * m.botSkill) queueAction(m, p.id, { type: 'primary' });
@@ -1519,7 +1529,8 @@
         x: r3(b.x), y: r3(b.y), z: r3(b.z),
         vx: r2(b.vx), vy: r2(b.vy), vz: r2(b.vz),
         sy: r2(b.sy), owner: b.owner,
-        held: b.owner !== null && m.players[b.owner].holding
+        held: b.owner !== null && m.players[b.owner].holding,
+        mag: m._magnet ? m._magnet.team : null
       },
       players: m.players.map(p => {
         const ab = p.abilities;
@@ -1555,7 +1566,7 @@
   const api = {
     createMatch, step, setInput, queueAction, snapshot, roster, drainEvents,
     playerByKey, movePlayer, runSpeed, statMult, addBuff, emit, foul, giveBall,
-    poke, launchBall, resetPositions, formationPos, benchPos, canKick,
+    poke, launchBall, resetPositions, formationPos, benchPos, canKick, tackle, pass,
     attackDir, ownGoalX, enemyGoalX, inOwnBox, yawOf, wrapAngle, clamp, gauss, charById,
     laneOpen, findPassTarget
   };

@@ -129,6 +129,22 @@ const Sfx = (function () {
     if (!ready()) return;
     noise('bandpass', 500, 0.8, 0.22, 0.15, 1.1, 0, 260);
   }
+  // Ability activated: whoosh (special) or rising power-up (ultimate)
+  function power(kind) {
+    if (!ready()) return;
+    if (kind === 'ultimate') {
+      tone('sawtooth', 160, 720, 0.12, 0.05, 0.55);
+      tone('triangle', 900, 2200, 0.1, 0.05, 0.5, 0.08);
+      noise('bandpass', 800, 0.8, 0.18, 0.05, 0.5, 0, 4000);
+    } else {
+      noise('bandpass', 600, 1.2, 0.28, 0.02, 0.28, 0, 3200);
+      tone('sine', 420, 880, 0.08, 0.01, 0.2);
+    }
+  }
+  function denied() {
+    if (!ready()) return;
+    tone('square', 220, 160, 0.06, 0.005, 0.16);
+  }
   function click() {
     if (!ready()) return;
     tone('triangle', 880, 660, 0.08, 0.002, 0.05);
@@ -164,7 +180,7 @@ const Sfx = (function () {
   }
 
   return {
-    unlock, setEnabled, kick, pass, bounce, whistle, post, save, slide, roar, groan, click,
+    unlock, setEnabled, kick, pass, bounce, whistle, post, save, slide, roar, groan, click, power, denied,
     startAmbience, stopAmbience,
     get enabled() { return enabled; }
   };

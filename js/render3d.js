@@ -17,7 +17,8 @@ const Render3D = (function () {
 
   let scene, camera, renderer, container;
   let ready = false;
-  let ballGroup, ballMesh, ballShadow, landingRing, aimLine, aimDot;
+  let ballGroup, ballMesh, ballShadow, ballGlow, landingRing, aimLine, aimDot;
+  let GLOW_HOME = null, GLOW_AWAY = null;
   const players = new Map();   // id → { view, info, label }
   let roster = [];
   let clock = 0;
@@ -579,6 +580,17 @@ const Render3D = (function () {
     );
     ballMesh.castShadow = true;
     ballGroup.add(ballMesh);
+    // Glow when an ability is bending the ball towards goal (white, tinted by team colour)
+    const glowTex = canvasTex(64, 64, (g, w, h) => {
+      const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+      gr.addColorStop(0, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.4, 'rgba(255,255,255,0.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    });
+    ballGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, opacity: 0.85, depthWrite: false }));
+    ballGlow.scale.set(0.9, 0.9, 1);
+    GLOW_HOME = lin('#2d63ff'); GLOW_AWAY = lin('#ff3b30');
+    ballGlow.visible = false;
+    ballGroup.add(ballGlow);
     scene.add(ballGroup);
 
     // Blob shadow under the ball: shrinks and fades as the ball goes higher,
@@ -665,9 +677,9 @@ const Render3D = (function () {
         clock, isLocal, snap,
         camPos: camera.position,
         firstPerson: isLocal && cam.mode === 'first',
-        charging: isLocal ? view.charging || 0 : 0
+        charging: isLocal ? view.charging || 0 : 0,
+        alpha: view.alphaFor ? view.alphaFor(s) : 1
       });
-      if (pv.view.setAlpha && view.alphaFor) pv.view.setAlpha(view.alphaFor(s));
       if (view.hideIds) pv.view.group.visible = !view.hideIds.has(s.id);
     });
 
@@ -688,6 +700,12 @@ const Render3D = (function () {
       // Roll: rotate around the axis perpendicular to movement.
       const axis = new THREE.Vector3(b.vz, 0, -b.vx).normalize();
       ballMesh.rotateOnWorldAxis(axis, (sp * dt) / PHYS.ballRadius);
+    }
+    // Magnetic ball (Predalva Orgulhosa): glows in the team colour that pulls it
+    ballGlow.visible = b.mag !== null && b.mag !== undefined;
+    if (ballGlow.visible) {
+      ballGlow.material.color.copy(b.mag === 0 ? GLOW_HOME : GLOW_AWAY);
+      ballGlow.scale.setScalar(1.3 + Math.sin(clock * 12) * 0.18);
     }
     const hgt = Math.max(0, b.y - PHYS.ballRadius);
     const k = 1 / (1 + hgt * 0.6);

@@ -69,7 +69,7 @@ const UI = (function () {
     GK: 'Charges with saves',
     DEF: 'Charges with tackles & steals',
     MID: 'Charges with completed passes',
-    ATK: 'Charges with shots & dribbles'
+    ATK: 'Charges with shots, dribbling & goals'
   };
 
   function refreshDetail(c) {
@@ -99,7 +99,7 @@ const UI = (function () {
           <div class="kind special">Special · Q</div>
           <div class="nm">${ab.special.name}</div>
           <div class="ds">${ab.special.description}</div>
-          <div class="how">Charges over time</div>
+          <div class="how">Charges over time (~12 s)</div>
         </div>
         <div class="ability-card">
           <div class="kind ultimate">Ultimate · E</div>
@@ -224,8 +224,10 @@ const UI = (function () {
       g.fillRect(s < 0 ? X(-FIELD.halfL) - 3 : X(FIELD.halfL), Y(-FIELD.goalWidth / 2), 3, FIELD.goalWidth * sz);
     }
     snap.players.forEach(p => {
-      if (p.sentOff > 0 || p.fx.includes('invisible')) return;
       const info = roster[p.id];
+      if (p.sentOff > 0) return;
+      // Invisible enemies (Fantasma) don't show up on your map
+      if (p.fx.includes('ghost') && info.team !== roster[localId].team) return;
       const me = p.id === localId;
       g.beginPath();
       g.arc(X(p.x), Y(p.z), me ? 5 : 3.6, 0, Math.PI * 2);

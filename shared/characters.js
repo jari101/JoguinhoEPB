@@ -14,68 +14,73 @@ const ROLES = {
   ATK: { label: "Attacker",   abbr: "ATK", color: "#ff7733", ultimateTrigger: "dribble" }
 };
 
-// Fallback abilities by role — used only when a character has no override
+// Abilities by role. Every character shares their role's SPECIAL (Q);
+// the ULTIMATE (E) is usually the character's own (ultimateOverride).
+// Numbers are multipliers: 1.3 = +30%. Durations are in seconds.
+// The code that makes each effect work lives in shared/abilities.js.
 const ROLE_ABILITIES = {
   GK: {
     special: {
       name: "Iron Grip",
-      description: "Triples save radius for 5 seconds.",
-      duration: 5,
+      description: "For 6 s your catch range grows 60% and you can hold much harder shots.",
+      duration: 6,
       effect: "gk_save_radius"
     },
     ultimate: {
       name: "Legendary Walls",
-      description: "Automatically deflects the next 2 shots on target.",
-      effect: "gk_auto_save",
-      chargePerTrigger: 50  // 2 blocks to fill
+      description: "For 12 s you automatically catch the next 2 shots you can reach.",
+      duration: 12,
+      effect: "gk_auto_save"
     }
   },
   DEF: {
     special: {
       name: "Slide Tackle",
-      description: "Dash forward and steal the ball from any enemy in path.",
-      duration: 0.6,
+      description: "A long, fast slide that wins the ball from anyone in its path — never a foul.",
+      duration: 0.7,
       effect: "def_slide"
     },
     ultimate: {
       name: "Iron Wall",
-      description: "Doubles speed and cannot be dribbled past for 5 seconds.",
-      duration: 5,
-      effect: "def_iron_wall",
-      chargePerTrigger: 34  // 3 tackles to fill
+      description: "For 7 s: +30% speed and you win the ball twice as often.",
+      duration: 7,
+      effect: "def_iron_wall"
     }
   },
   MID: {
     special: {
       name: "Vision Pass",
-      description: "Next kick passes through all enemies and finds a teammate.",
-      duration: 0,
+      description: "Your next pass (within 8 s) finds the best-placed teammate and goes straight through enemies.",
+      duration: 8,
       effect: "mid_vision_pass"
     },
     ultimate: {
       name: "Playmaker",
-      description: "All teammates gain 60% speed boost for 6 seconds.",
-      duration: 6,
-      effect: "mid_playmaker",
-      chargePerTrigger: 34  // 3 dribbles to fill
+      description: "All teammates run 25% faster for 7 s.",
+      duration: 7,
+      effect: "mid_playmaker"
     }
   },
   ATK: {
     special: {
       name: "Speed Burst",
-      description: "Sprint at double speed for 3 seconds.",
-      duration: 3,
+      description: "Run 45% faster for 3.5 s without using any stamina.",
+      duration: 3.5,
       effect: "atk_sprint"
     },
     ultimate: {
       name: "Power Shot",
-      description: "Next kick is unstoppable — cannot be saved by the goalkeeper.",
-      duration: 0,
-      effect: "atk_power_shot",
-      chargePerTrigger: 25  // 4 dribbles to fill
+      description: "Your next shot (within 10 s) can't be caught or parried by the keeper.",
+      duration: 10,
+      effect: "atk_power_shot"
     }
   }
 };
+
+// How the ULTIMATE charges (per role), besides a slow charge over time:
+//   GK  +35 per save · DEF +25 per tackle/steal won
+//   MID +14 per completed pass · ATK +14 per shot, +3/s dribbling, +30 per goal
+const ULT_TRIGGER = { GK: 35, DEF: 25, MID: 14, ATK: 14 };
 
 function makeAbilities(role, ultimateOverride) {
   const base = ROLE_ABILITIES[role];
@@ -84,15 +89,16 @@ function makeAbilities(role, ultimateOverride) {
       ...base.special,
       charge: 0,
       maxCharge: 100,
-      chargeRate: 10,   // % per second (fills in ~10s)
+      chargeRate: 8,    // % per second (fills in ~12 s)
       active: false,
       activeTimer: 0,
       cooldown: 0,
-      cooldownMax: 2
+      cooldownMax: 1
     },
     ultimate: {
       ...base.ultimate,
       ...(ultimateOverride || {}),
+      chargePerTrigger: ULT_TRIGGER[role],
       charge: 0,
       maxCharge: 100,
       active: false,
@@ -109,10 +115,10 @@ const CHARACTERS = [
     skinColor: "#f4c88a", hairColor: "#3d2b1f", shirtColor: "#FFD700",
     ultimateOverride: {
       name: "Campo Dois Toques",
-      description: "Forces a pass-exchange with an enemy. If the enemy fails: +60% buff to Duarte's team. If Duarte fails: +20% buff to the enemy team.",
+      description: "Two-touch duel for 10 s: any enemy who keeps the ball longer than 1.5 s loses it, and Duarte's team gets +25% to all stats for 10 s. If the enemy passes it on in time, THEY get +10% for 8 s instead.",
+      duration: 10,
       effect: "gk_campo_dois_toques",
-      buffs: { onEnemyFail: { team: 0.60 }, onSelfFail: { enemy: 0.20 } },
-      chargePerTrigger: 50
+      params: { holdLimit: 1.5, win: 1.25, winTime: 10, lose: 1.10, loseTime: 8 }
     }
   },
   {
@@ -121,12 +127,10 @@ const CHARACTERS = [
     skinColor: "#d4956a", hairColor: "#1a1a1a", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Deus Tenta",
-      description: "Blocks everything. Strength +70%. Enemies entering the team area get -20% to all stats. Can foul once: target cannot use skills for 30 minutes and their stats drop -20% for the rest of the match.",
+      description: "For 10 s Jari catches every shot he can reach, his reach grows 40%, and enemies inside his box are 20% slower and weaker. His first foul doesn't count — the victim's abilities are locked for 90 s and their stats drop 15% for 90 s.",
+      duration: 10,
       effect: "gk_deus_tenta",
-      buffs: { strength: 0.70 },
-      areaDebuff: { enemyStats: -0.20 },
-      foul: { skillsDisabled: 1800, statsReduction: -0.20, uses: 1 },
-      chargePerTrigger: 50
+      params: { reach: 1.4, area: 0.8, curseLock: 90, curse: 0.85, curseTime: 90 }
     }
   },
   {
@@ -135,11 +139,10 @@ const CHARACTERS = [
     skinColor: "#e8b89a", hairColor: "#5c3d2e", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Fator Sorte",
-      description: "Steal ball chance against Diego increased by 99% for the enemy (nearly impossible to steal). 30% chance to immediately steal back if the ball is taken.",
+      description: "For 8 s Diego is 4× harder to rob, and if someone still takes the ball there's a 35% chance he steals it straight back.",
+      duration: 8,
       effect: "atk_fator_sorte",
-      buffs: { stealResist: 0.99 },
-      stealBackChance: 0.30,
-      chargePerTrigger: 25
+      params: { resist: 4, stealBack: 0.35 }
     }
   },
   {
@@ -148,11 +151,10 @@ const CHARACTERS = [
     skinColor: "#c48b6a", hairColor: "#2c1810", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Cacete",
-      description: "Only activates when health or stamina drops below 60%. Speed, strength, feint, passing and accuracy all increase by 60%.",
+      description: "Only works when stamina is below 60%. Recovers 30 stamina and gives +35% speed, shot power, passing, accuracy and dribbling for 8 s.",
+      duration: 8,
       effect: "atk_cacete",
-      condition: { healthOrStaminaBelow: 0.60 },
-      buffs: { speed: 0.60, strength: 0.60, feint: 0.60, passing: 0.60, accuracy: 0.60 },
-      chargePerTrigger: 25
+      params: { staminaBelow: 60, mult: 1.35, restore: 30 }
     }
   },
   {
@@ -161,12 +163,10 @@ const CHARACTERS = [
     skinColor: "#a06040", hairColor: "#1a1a1a", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Fantasma",
-      description: "Feint +67%. Becomes invisible to the enemy team for 6 seconds.",
-      effect: "atk_fantasma",
+      description: "Vanishes for 6 s: enemies barely see him (bots can't see him at all), he runs straight through defenders and is 67% harder to rob.",
       duration: 6,
-      buffs: { feint: 0.67 },
-      invisible: true,
-      chargePerTrigger: 25
+      effect: "atk_fantasma",
+      params: { resist: 1.67 }
     }
   },
   {
@@ -175,11 +175,10 @@ const CHARACTERS = [
     skinColor: "#e8c9a8", hairColor: "#8b6914", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Predalva Orgulhosa",
-      description: "Strength and speed +90%. The ball redirects toward the goal on every contact until it comes to a complete stop.",
+      description: "For 8 s Guilherme is 30% faster and stronger, and the ball bends towards the enemy goal whenever it's moving.",
+      duration: 8,
       effect: "mid_predalva_orgulhosa",
-      buffs: { strength: 0.90, speed: 0.90 },
-      ballMagnet: { target: "goal" },
-      chargePerTrigger: 34
+      params: { mult: 1.3, turn: 2.4 }
     }
   },
   {
@@ -188,10 +187,10 @@ const CHARACTERS = [
     skinColor: "#d4956a", hairColor: "#3d2b1f", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Rage Bait",
-      description: "Taunts one enemy into attacking Sendas. Sendas takes no damage. The attacking player is sent off and cannot play for the rest of the match.",
+      description: "Taunts the nearest enemy (not the keeper) within 10 m: for 3.5 s they're pulled toward Sendas (they can fight it). If they charge into him it's a free kick and they're benched for 30 s.",
+      duration: 3.5,
       effect: "mid_rage_bait",
-      taunt: { immuneToFoul: true, enemySentOff: true },
-      chargePerTrigger: 34
+      params: { range: 10, bench: 30 }
     }
   },
   {
@@ -200,11 +199,10 @@ const CHARACTERS = [
     skinColor: "#f0d0b0", hairColor: "#6b4c1e", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Pass God",
-      description: "Pass accuracy +90%. Each successful pass boosts Martim's speed by 50% (max 200%). The pass recipient gains +40% to all physical stats.",
+      description: "For 10 s Martim's passes are perfect. Every completed pass makes him 12% faster (up to +48%) and gives the receiver +25% speed and shot power for 5 s.",
+      duration: 10,
       effect: "def_pass_god",
-      buffs: { passAccuracy: 0.90 },
-      onSuccessfulPass: { selfSpeed: 0.50, speedCap: 2.00, recipientPhysical: 0.40 },
-      chargePerTrigger: 34
+      params: { pass: 3, stack: 0.12, maxStacks: 4, recv: 1.25, recvTime: 5 }
     }
   },
   {
@@ -213,11 +211,10 @@ const CHARACTERS = [
     skinColor: "#8b5e3c", hairColor: "#1a1a1a", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Hunt Dog",
-      description: "Hunts the opposing team. Strength, speed and accuracy +90%. Cannot be fouled regardless of physical contact by opponents.",
+      description: "Hunts the ball for 8 s: +35% speed, wins tackles twice as often, +30% accuracy — and his tackles are never fouls.",
+      duration: 8,
       effect: "def_hunt_dog",
-      buffs: { strength: 0.90, speed: 0.90, accuracy: 0.90 },
-      foulImmune: true,
-      chargePerTrigger: 34
+      params: { speed: 1.35, tackle: 2, accuracy: 1.3 }
     }
   },
   {
@@ -226,10 +223,10 @@ const CHARACTERS = [
     skinColor: "#c8935a", hairColor: "#2c2c2c", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Daqui É Caixa",
-      description: "Strength and speed +120%.",
+      description: "For 6 s Helio is a tank: +45% speed, can't be pushed, twice as hard to rob and +20% shot power.",
+      duration: 6,
       effect: "mid_daqui_caixa",
-      buffs: { strength: 1.20, speed: 1.20 },
-      chargePerTrigger: 34
+      params: { speed: 1.45, resist: 2, kick: 1.2 }
     }
   },
   {
@@ -238,11 +235,10 @@ const CHARACTERS = [
     skinColor: "#7a4f2d", hairColor: "#1a1a1a", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Meu Pezinho",
-      description: "Takes 99% of any impact — every touch by an opponent is an automatic foul. Stamina -50%, speed +60%.",
+      description: "Costs half his stamina. For 6 s he's 25% faster and ANY contact from an enemy — even a clean tackle — is a foul.",
+      duration: 6,
       effect: "atk_meu_pezinho",
-      hyperSensitive: { anyTouchIsFoul: true },
-      buffs: { speed: 0.60, stamina: -0.50 },
-      chargePerTrigger: 25
+      params: { staminaCost: 50, speed: 1.25 }
     }
   },
   {
@@ -251,11 +247,10 @@ const CHARACTERS = [
     skinColor: "#6b3d1e", hairColor: "#1a1a1a", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Na Balisa Não",
-      description: "Will never kick toward goal, no matter the opportunity. Support stats (feinting, passing, stealing) +100%. Physical stats (strength, speed, stamina) +50%.",
+      description: "For 10 s Breno never shoots (shots become passes), but passing, tackling and dribbling are +60%, he's 25% faster and sprints for half the stamina.",
+      duration: 10,
       effect: "def_na_balisa_nao",
-      noShoot: true,
-      buffs: { feint: 1.00, passing: 1.00, steal: 1.00, strength: 0.50, speed: 0.50, stamina: 0.50 },
-      chargePerTrigger: 34
+      params: { mult: 1.6, speed: 1.25, stamina: 0.5 }
     }
   },
   {
@@ -264,10 +259,10 @@ const CHARACTERS = [
     skinColor: "#d4956a", hairColor: "#4a3020", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Aura",
-      description: "Rafael shouts 'Aura' — every teammate gains +15% to all stats.",
+      description: "Rafael shouts 'AURA!' — every teammate gets +15% to all stats for 10 s.",
+      duration: 10,
       effect: "mid_aura",
-      buffs: { targets: "teammates", allStats: 0.15 },
-      chargePerTrigger: 34
+      params: { mult: 1.15 }
     }
   },
   {
@@ -276,11 +271,10 @@ const CHARACTERS = [
     skinColor: "#b87c50", hairColor: "#2c1810", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Bancada",
-      description: "Rogerio starts a fight — both he and one enemy are sent to the bench. Rogerio's team plays on; the enemy does not return for 45 minutes.",
+      description: "Starts a fight with the nearest enemy (not the keeper, within 10 m): both go to the bench — Rogerio for 20 s, the enemy for 45 s.",
+      duration: 0,
       effect: "mid_bancada",
-      selfBench: true,
-      enemyBench: { duration: 2700 },
-      chargePerTrigger: 34
+      params: { range: 10, self: 20, enemy: 45 }
     }
   },
   {
@@ -289,11 +283,10 @@ const CHARACTERS = [
     skinColor: "#e0b090", hairColor: "#5c3d2e", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Força Total",
-      description: "Force +70%, accuracy +20%. Whenever Gustavo passes, the receiving player's next kick gains +25% force and accuracy.",
+      description: "For 10 s: +35% shot power and +20% accuracy. Every pass he completes gives the receiver +25% power and accuracy on their next kick.",
+      duration: 10,
       effect: "mid_forca_total",
-      buffs: { force: 0.70, accuracy: 0.20 },
-      onPass: { recipientNextKick: { force: 0.25, accuracy: 0.25 } },
-      chargePerTrigger: 34
+      params: { kick: 1.35, accuracy: 1.2, recv: 1.25 }
     }
   },
   {
@@ -302,11 +295,10 @@ const CHARACTERS = [
     skinColor: "#f0c8a0", hairColor: "#8b7355", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Wall",
-      description: "Slows all enemies within range by 30%. Steal ball chance +20%.",
+      description: "For 8 s enemies within 5 m of Enzo are 30% slower, and he wins the ball 20% more often.",
+      duration: 8,
       effect: "def_wall",
-      aura: { slowEnemies: -0.30 },
-      buffs: { stealChance: 0.20 },
-      chargePerTrigger: 34
+      params: { radius: 5, slow: 0.7, tackle: 1.2 }
     }
   },
   // ── BLOCKED ───────────────────────────────────────────────
@@ -316,10 +308,10 @@ const CHARACTERS = [
     skinColor: "#555", hairColor: "#222", shirtColor: "#333",
     ultimateOverride: {
       name: "Raio",
-      description: "Kick force +40%, speed +80%.",
+      description: "For 6 s: +25% shot power and +35% speed.",
+      duration: 6,
       effect: "atk_raio",
-      buffs: { kickForce: 0.40, speed: 0.80 },
-      chargePerTrigger: 25
+      params: { kick: 1.25, speed: 1.35 }
     }
   },
   {
@@ -328,10 +320,10 @@ const CHARACTERS = [
     skinColor: "#555", hairColor: "#222", shirtColor: "#333",
     ultimateOverride: {
       name: "Canhão",
-      description: "Kick force +150%, accuracy +25%.",
+      description: "For 8 s: +45% shot power and +25% accuracy.",
+      duration: 8,
       effect: "mid_canhao",
-      buffs: { kickForce: 1.50, accuracy: 0.25 },
-      chargePerTrigger: 34
+      params: { kick: 1.45, accuracy: 1.25 }
     }
   },
   {
@@ -340,10 +332,10 @@ const CHARACTERS = [
     skinColor: "#555", hairColor: "#222", shirtColor: "#333",
     ultimateOverride: {
       name: "Cobra",
-      description: "Unlocks a pure feint ability: feint +50%, speed +75%.",
+      description: "For 6 s: 50% harder to rob and +35% speed.",
+      duration: 6,
       effect: "atk_cobra",
-      buffs: { feint: 0.50, speed: 0.75 },
-      chargePerTrigger: 25
+      params: { resist: 1.5, speed: 1.35 }
     }
   },
   // Santiago can play GK or MID — each position has its own ultimate
@@ -353,19 +345,17 @@ const CHARACTERS = [
     skinColor: "#d4956a", hairColor: "#2c1810", shirtColor: "#1a4fff",
     ultimateOverride: {
       name: "Perfect Defense",
-      description: "Extends catch range by 2 metres sideways and 50 cm upward.",
+      description: "For 10 s Santiago's catch range grows 60% (sideways and upwards) and he can hold harder shots.",
+      duration: 10,
       effect: "gk_perfect_defense",
-      catchRange: { sideways: 2.00, height: 0.50 },
-      chargePerTrigger: 50
+      params: { reach: 1.6, catch: 1.4 }
     },
     dualUltimateOverride: {
       name: "Perfect Player",
-      description: "70% chance to steal back a ball just taken from him. 100% steal chance on any other ball. Passes and kicks have +50% power and accuracy.",
+      description: "For 8 s: wins tackles twice as often, 50% chance to steal straight back a ball taken from him, +30% shot power and accuracy.",
+      duration: 8,
       effect: "mid_perfect_player",
-      stealBack: 0.70,
-      stealChance: 1.00,
-      buffs: { kickPower: 0.50, accuracy: 0.50 },
-      chargePerTrigger: 34
+      params: { tackle: 2, stealBack: 0.5, mult: 1.3 }
     }
   }
 ];
