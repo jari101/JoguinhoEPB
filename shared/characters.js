@@ -370,6 +370,38 @@ const CHARACTERS = [
   }
 ];
 
+// ── LOOKS ─────────────────────────────────────────────────
+// How each player looks in 3D. Edit these to match your friends!
+//   hair:   short, buzz, fade, curly, afro, long, mohawk, spiky,
+//           slick, fringe, bun, bald
+//   facial: none, stubble, beard, moustache
+//   height: 0.94 – 1.08 (1 = 1.80 m)   build: 0.9 (slim) – 1.12 (strong)
+//   boots:  boot colour           foot: 'R' or 'L' (kicking foot)
+const LOOKS = {
+  1:  { hair: 'short',  facial: 'stubble',   height: 1.04, build: 1.08, boots: '#ffc83d', foot: 'R' },
+  2:  { hair: 'fade',   facial: 'none',      height: 1.06, build: 1.00, boots: '#2f6bff', foot: 'R' },
+  3:  { hair: 'slick',  facial: 'none',      height: 1.00, build: 0.98, boots: '#f4f6ff', foot: 'R' },
+  4:  { hair: 'curly',  facial: 'stubble',   height: 1.00, build: 1.00, boots: '#ff7a1a', foot: 'L' },
+  5:  { hair: 'buzz',   facial: 'beard',     height: 1.02, build: 1.06, boots: '#15151a', foot: 'R' },
+  6:  { hair: 'long',   facial: 'none',      height: 0.98, build: 0.95, boots: '#ffc83d', foot: 'R' },
+  7:  { hair: 'fringe', facial: 'none',      height: 0.97, build: 0.94, boots: '#f4f6ff', foot: 'R' },
+  8:  { hair: 'spiky',  facial: 'none',      height: 1.02, build: 1.00, boots: '#e5392b', foot: 'R' },
+  9:  { hair: 'afro',   facial: 'none',      height: 1.00, build: 1.02, boots: '#3ddc84', foot: 'R' },
+  10: { hair: 'bun',    facial: 'beard',     height: 1.00, build: 1.03, boots: '#15151a', foot: 'R' },
+  11: { hair: 'curly',  facial: 'beard',     height: 1.03, build: 1.04, boots: '#f4f6ff', foot: 'R' },
+  12: { hair: 'buzz',   facial: 'none',      height: 1.05, build: 1.10, boots: '#15151a', foot: 'R' },
+  13: { hair: 'short',  facial: 'moustache', height: 0.99, build: 1.00, boots: '#2f6bff', foot: 'L' },
+  14: { hair: 'mohawk', facial: 'stubble',   height: 1.00, build: 1.03, boots: '#ff4fa3', foot: 'R' },
+  15: { hair: 'fringe', facial: 'stubble',   height: 1.01, build: 0.98, boots: '#2fd8ff', foot: 'L' },
+  16: { hair: 'slick',  facial: 'none',      height: 1.03, build: 1.02, boots: '#f4f6ff', foot: 'R' },
+  17: { hair: 'short',  facial: 'none',      height: 1.00, build: 1.00, boots: '#15151a', foot: 'R' },
+  18: { hair: 'long',   facial: 'none',      height: 0.98, build: 0.96, boots: '#f4f6ff', foot: 'R' },
+  19: { hair: 'spiky',  facial: 'stubble',   height: 1.01, build: 1.00, boots: '#ffc83d', foot: 'R' },
+  20: { hair: 'fade',   facial: 'beard',     height: 1.04, build: 1.05, boots: '#2f6bff', foot: 'R' }
+};
+const DEFAULT_LOOK = { hair: 'short', facial: 'none', height: 1, build: 1, boots: '#15151a', foot: 'R' };
+CHARACTERS.forEach(c => { c.look = Object.assign({}, DEFAULT_LOOK, LOOKS[c.id]); });
+
 // Attach generated abilities to each character
 CHARACTERS.forEach(c => {
   if (c.unlocked) {

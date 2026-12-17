@@ -790,6 +790,7 @@
           if (Math.random() < chance) {
             poke(m, p, p.slideDir, 7 + Math.random() * 2);
             emit(m, { t: 'tackle', id: p.id, on: o.id, ok: true });
+            if (o.onGround && o.state === 'normal') { o.anim = 'fall'; o.animT = 0; } // stumble (visual only)
             if (H.onTackle) H.onTackle(m, p, o, api);
           } else {
             emit(m, { t: 'tackle', id: p.id, on: o.id, ok: false });
@@ -819,6 +820,7 @@
     if (H.onFoul && H.onFoul(m, offender, victim, api) === false) return; // e.g. foul-immune
     if (m.phase !== 'play') return;
     emit(m, { t: 'foul', by: offender.id, on: victim.id });
+    if (victim.state === 'normal') { victim.anim = 'fall'; victim.animT = 0; }
     m.phase = 'freekick';
     m.phaseTimer = MATCH.freekickPause;
     const b = m.ball;

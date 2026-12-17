@@ -291,17 +291,19 @@ const UI = (function () {
 
   // ── SETTINGS ─────────────────────────────────────────────
   function bindSettings(settings, onChange) {
-    const sens = $('set-sens'), inv = $('set-invert'), aim = $('set-aim'), hq = $('set-hq');
+    const sens = $('set-sens'), inv = $('set-invert'), aim = $('set-aim'), hq = $('set-hq'), snd = $('set-sound');
     sens.value = settings.sensitivity;
     inv.checked = !!settings.invertY;
     aim.checked = settings.showAim !== false;
     hq.checked = settings.hq !== false;
+    snd.checked = settings.sound !== false;
     const out = () => { $('sens-val').textContent = (+sens.value).toFixed(1) + '×'; };
     out();
     sens.addEventListener('input', () => { settings.sensitivity = +sens.value; out(); onChange(); });
     inv.addEventListener('change', () => { settings.invertY = inv.checked; onChange(); });
     aim.addEventListener('change', () => { settings.showAim = aim.checked; onChange(); });
     hq.addEventListener('change', () => { settings.hq = hq.checked; onChange(); });
+    snd.addEventListener('change', () => { settings.sound = snd.checked; onChange(); });
   }
 
   return {

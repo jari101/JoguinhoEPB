@@ -24,7 +24,7 @@ const Input = (function () {
 
   const DEFAULT_PITCH = -0.3;
   const settings = Object.assign(
-    { sensitivity: 1, invertY: false, showAim: true },
+    { sensitivity: 1, invertY: false, showAim: true, hq: true, sound: true },
     JSON.parse(localStorage.getItem('camelias.settings') || '{}')
   );
   function saveSettings() { localStorage.setItem('camelias.settings', JSON.stringify(settings)); }

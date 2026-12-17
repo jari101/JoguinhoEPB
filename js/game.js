@@ -52,6 +52,9 @@ const Game = (function () {
       lastTs = null;
       acc = 0;
       UI.showBanner('KICK-OFF!');
+      Sfx.unlock();
+      Sfx.startAmbience();
+      Sfx.whistle(1);
       Input.requestLock();
       requestAnimationFrame(loop);
     });
@@ -64,6 +67,7 @@ const Game = (function () {
     UI.overlay('pause-overlay', false);
     Input.releaseLock();
     Render3D.reset();
+    Sfx.stopAmbience();
   }
 
   function pause() {
@@ -120,7 +124,8 @@ const Game = (function () {
       camPitch: cam.pitch,
       camMode: cam.mode,
       camDist: cam.dist,
-      aim: Input.aimPreview(myStats)
+      aim: Input.aimPreview(myStats),
+      charging: Input.charging ? Input.chargeLevel : 0
     });
     Render3D.render();
     UI.updateHud(snap, me, {
@@ -145,20 +150,31 @@ const Game = (function () {
           UI.feed(`⚽ <b>${ev.ownGoal ? 'Own goal' : who}</b>${ev.assist !== null && ev.assist !== undefined ? ' · assist ' + nameOf(ev.assist) : ''}`, ev.team === 0 ? '' : 'away');
           scorers.push(`${who}${ev.ownGoal ? ' (own goal)' : ''} — ${ev.team === 0 ? 'Camelias' : 'Rivals'} · ${match.half === 1 ? '1st' : '2nd'} half`);
           Render3D.shake(0.6);
+          Render3D.cheer(ev.team);
+          Sfx.roar(true);
           break;
         }
-        case 'save': UI.feed(`🧤 ${ev.caught ? 'Caught' : 'Saved'} by <b>${nameOf(ev.id)}</b>`, kind(ev.id)); break;
-        case 'foul': UI.feed(`🟨 Foul by <b>${nameOf(ev.by)}</b> on ${nameOf(ev.on)}`, 'gold'); UI.showBanner('FREE KICK', 1100); break;
+        case 'save': UI.feed(`🧤 ${ev.caught ? 'Caught' : 'Saved'} by <b>${nameOf(ev.id)}</b>`, kind(ev.id)); Sfx.save(); break;
+        case 'foul': UI.feed(`🟨 Foul by <b>${nameOf(ev.by)}</b> on ${nameOf(ev.on)}`, 'gold'); UI.showBanner('FREE KICK', 1100); Sfx.whistle(1); break;
         case 'tackle': if (ev.ok && (ev.id === localId || ev.on === localId)) UI.feed(`<b>${nameOf(ev.id)}</b> wins the ball`, kind(ev.id)); break;
-        case 'post': UI.feed('🥅 Off the woodwork!', 'gold'); Render3D.shake(0.3); break;
+        case 'post': UI.feed('🥅 Off the woodwork!', 'gold'); Render3D.shake(0.3); Sfx.post(); Sfx.groan(); break;
+        case 'kick': Sfx.kick(ev.power); break;
+        case 'pass': Sfx.pass(); break;
+        case 'header': Sfx.pass(); break;
+        case 'block': Sfx.save(); break;
+        case 'bounce': Sfx.bounce(ev.v); break;
+        case 'slide': Sfx.slide(); break;
         case 'kickoff':
           UI.showBanner('KICK-OFF!');
           Input.centerCamera();
+          Sfx.whistle(1);
           break;
-        case 'halftime': UI.showBanner('HALF TIME', 2600); break;
-        case 'secondHalf': UI.showBanner('2ND HALF'); Input.centerCamera(); break;
+        case 'halftime': UI.showBanner('HALF TIME', 2600); Sfx.whistle(2); break;
+        case 'secondHalf': UI.showBanner('2ND HALF'); Input.centerCamera(); Sfx.whistle(1); break;
         case 'fulltime':
           UI.showBanner('FULL TIME', 1800);
+          Sfx.whistle(3);
+          Sfx.roar(false);
           setTimeout(() => {
             if (!match) return;
             running = false;
@@ -181,11 +197,20 @@ const Game = (function () {
       onView: mode => UI.showBanner(mode === 'first' ? '1ST PERSON' : '3RD PERSON', 700)
     });
 
+    // 3D portraits on the cards and a rotating model in the details panel
+    UI.setPortraitProvider(c => Humans.portrait(c));
+    UI.onPreview = (el, c) => Humans.preview(el, c);
     UI.buildCharGrid(() => { $('btn-start').disabled = false; });
+    Sfx.setEnabled(Input.settings.sound !== false);
     UI.bindSettings(Input.settings, () => {
       Input.saveSettings();
       Render3D.setQuality(Input.settings.hq !== false);
+      Sfx.setEnabled(Input.settings.sound !== false);
+      if (Input.settings.sound !== false) { Sfx.unlock(); if (running) Sfx.startAmbience(); }
     });
+    // Browsers only allow sound after a click
+    document.addEventListener('pointerdown', () => Sfx.unlock());
+    document.addEventListener('click', e => { if (e.target.closest('.btn, .char-card')) Sfx.click(); });
 
     const on = (id, fn) => $(id).addEventListener('click', fn);
     on('btn-play', () => UI.showScreen('select'));

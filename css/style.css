@@ -249,7 +249,8 @@ button, select, input { font: inherit; color: inherit; }
 }
 .detail-empty { margin: auto; text-align: center; color: var(--text-mute); line-height: 1.6; }
 .detail-preview {
-  height: 220px;
+  flex-shrink: 0;
+  height: 230px;
   margin: -1.1rem -1.1rem 0;
   border-radius: var(--radius) var(--radius) 0 0;
   background: radial-gradient(ellipse at 50% 80%, rgba(47, 107, 255, 0.35), transparent 70%), #070c26;
