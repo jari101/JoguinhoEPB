@@ -457,6 +457,7 @@ const Render3D = (function () {
     if (view.camYaw !== undefined) cam.yaw = view.camYaw;
     if (view.camPitch !== undefined) cam.pitch = view.camPitch;
     if (view.camMode) cam.mode = view.camMode;
+    if (view.camDist) cam.dist = view.camDist;
     updateCamera(me, b, dt);
   }
 
@@ -487,7 +488,7 @@ const Render3D = (function () {
   }
 
   function updateCamera(me, ball, dt) {
-    if (!me) {
+    if (!me || me.sentOff > 0) {
       // Spectator: wide view of the ball
       camLook.set(ball.x * 0.6, 0, ball.z * 0.4);
       camPos.lerp(new THREE.Vector3(ball.x * 0.5, 18, -FIELD.halfW - 14), 1 - Math.exp(-2 * dt));
@@ -525,6 +526,17 @@ const Render3D = (function () {
 
   function shake(amount) { cam.shake = Math.max(cam.shake, amount); }
 
+  // Low quality = no shadows and fewer pixels (for slower computers).
+  function setQuality(high) {
+    if (!ready) return;
+    renderer.setPixelRatio(high ? Math.min(window.devicePixelRatio || 1, 2) : 1);
+    if (renderer.shadowMap.enabled !== high) {
+      renderer.shadowMap.enabled = high;
+      scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
+    }
+    resize();
+  }
+
   // Camera's flat forward direction (the input uses this for WASD).
   function cameraYaw() { return cam.yaw; }
 
@@ -550,7 +562,7 @@ const Render3D = (function () {
   }
 
   return {
-    init, setRoster, update, render, resize, reset, shake, cameraYaw, predictFlight,
+    init, setRoster, update, render, resize, reset, shake, cameraYaw, predictFlight, setQuality,
     get scene() { return scene; }, get camera() { return camera; }, get renderer() { return renderer; }
   };
 })();

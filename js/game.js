@@ -2,13 +2,14 @@
 // CAMELIAS FC — Game session & main loop
 // ------------------------------------------------------------
 // Offline: the browser runs shared/engine.js itself at a FIXED
-// 60 steps per second (so physics behaves the same on every PC),
+// 60 steps per second (so physics behaves the same on every PC)
 // and draws as fast as the screen allows.
 // ============================================================
 const Game = (function () {
   'use strict';
   const Engine = Shared.Engine;
-  const { MATCH, FIELD } = Shared;
+  const { MATCH, CHARACTERS } = Shared;
+  const $ = id => document.getElementById(id);
 
   let match = null;
   let localId = null;
@@ -18,87 +19,40 @@ const Game = (function () {
   let lastTs = null;
   let acc = 0;
   let snap = null;
-
-  // ── TEMPORARY INPUT (replaced by js/input.js in phase 2) ──
-  const keys = {};
-  const mouse = { charging: false, chargeStart: 0 };
-  let camMode = 'third';
-
-  function setupInput() {
-    window.addEventListener('keydown', e => {
-      keys[e.code] = true;
-      if (!running) return;
-      if (e.code === 'Escape') togglePause();
-      if (paused) return;
-      if (e.code === 'Space') { action({ type: 'jump' }); e.preventDefault(); }
-      if (e.code === 'KeyQ') action({ type: 'special' });
-      if (e.code === 'KeyE') action({ type: 'ultimate' });
-      if (e.code === 'KeyV') camMode = camMode === 'third' ? 'first' : 'third';
-    });
-    window.addEventListener('keyup', e => { keys[e.code] = false; });
-    const area = document.getElementById('game-canvas-container');
-    area.addEventListener('contextmenu', e => e.preventDefault());
-    area.addEventListener('mousedown', e => {
-      if (!running || paused) return;
-      if (e.button === 0) { mouse.charging = true; mouse.chargeStart = performance.now(); }
-      if (e.button === 2) action({ type: 'secondary', aimYaw: myFacing(), lob: e.shiftKey });
-    });
-    window.addEventListener('mouseup', e => {
-      if (e.button === 0 && mouse.charging) {
-        mouse.charging = false;
-        action({ type: 'primary', charge: chargeAmount(), aimYaw: myFacing(), aimElev: 0.12 });
-      }
-    });
-  }
-
-  function chargeAmount() {
-    return Math.min(1, (performance.now() - mouse.chargeStart) / 1000 / Shared.PHYS.chargeTime);
-  }
-  function myFacing() {
-    const me = match && match.players[localId];
-    return me ? me.facing : 0;
-  }
-  function action(a) { if (match && localId !== null) Engine.queueAction(match, localId, a); }
-
-  function readInput() {
-    // Camera looks along the home team's attacking direction (+x).
-    // W = forward (+x), D = right (-z when looking along +x).
-    let f = 0, r = 0;
-    if (keys.KeyW || keys.ArrowUp) f += 1;
-    if (keys.KeyS || keys.ArrowDown) f -= 1;
-    if (keys.KeyD || keys.ArrowRight) r += 1;
-    if (keys.KeyA || keys.ArrowLeft) r -= 1;
-    const yaw = Render3D.cameraYaw();
-    const fx = Math.sin(yaw), fz = Math.cos(yaw);   // forward
-    const rx = -fz, rz = fx;                         // right
-    let mx = f * fx + r * rx, mz = f * fz + r * rz;
-    const n = Math.hypot(mx, mz);
-    if (n > 1) { mx /= n; mz /= n; }
-    return { mx, mz, sprint: !!(keys.ShiftLeft || keys.ShiftRight), aimYaw: myFacing(), aimElev: 0.12, charging: mouse.charging };
-  }
+  let frame = 0;
+  let scorers = [];
+  let myStats = null;
+  let lastOpts = null;
 
   // ── START / STOP ──────────────────────────────────────────
   function startOffline(charId, opts = {}) {
+    lastOpts = { charId, ...opts };
     match = Engine.createMatch({
       humans: [{ key: 'local', name: 'You', charId, team: 0 }],
-      halfDuration: opts.halfDuration || MATCH.defaultHalf
+      halfDuration: opts.halfDuration || MATCH.defaultHalf,
+      botSkill: opts.botSkill || 0.96
     });
     const me = Engine.playerByKey(match, 'local');
     localId = me.id;
     roster = Engine.roster(match);
     snap = Engine.snapshot(match);
+    scorers = [];
+    myStats = CHARACTERS.find(c => c.id === charId).stats;
 
     UI.showScreen('game');
     UI.setupHud(me);
-    // Wait one frame so the game screen has its real size before creating WebGL.
+    Input.reset(Engine.attackDir(me.team) > 0 ? Math.PI / 2 : -Math.PI / 2);
+    // Wait one frame so the game screen has its real size before WebGL starts.
     requestAnimationFrame(() => {
-      Render3D.init(document.getElementById('game-canvas-container'));
+      Render3D.init($('game-canvas-container'));
+      Render3D.setQuality(Input.settings.hq !== false);
       Render3D.setRoster(roster);
       running = true;
       paused = false;
       lastTs = null;
       acc = 0;
       UI.showBanner('KICK-OFF!');
+      Input.requestLock();
       requestAnimationFrame(loop);
     });
   }
@@ -107,14 +61,25 @@ const Game = (function () {
     running = false;
     paused = false;
     match = null;
+    UI.overlay('pause-overlay', false);
+    Input.releaseLock();
     Render3D.reset();
   }
 
-  function togglePause() {
+  function pause() {
+    if (!running || paused) return;
+    paused = true;
+    Input.releaseLock();   // give the mouse back so menu buttons can be clicked
+    UI.overlay('pause-overlay', true);
+  }
+  function resume() {
     if (!running) return;
-    paused = !paused;
-    UI.showScreen(paused ? 'pause' : 'game');
+    paused = false;
     lastTs = null;
+    UI.overlay('pause-overlay', false);
+    UI.overlay('settings-overlay', false);
+    UI.overlay('help-overlay', false);
+    Input.requestLock();
   }
 
   // ── MAIN LOOP ─────────────────────────────────────────────
@@ -125,8 +90,13 @@ const Game = (function () {
     const frameDt = Math.min(0.1, (ts - lastTs) / 1000);
     lastTs = ts;
     if (paused) return;
+    frame++;
 
-    Engine.setInput(match, localId, readInput());
+    const meSnap = snap.players[localId];
+    const { input, actions } = Input.update(frameDt, { me: meSnap, ball: snap.ball });
+    Engine.setInput(match, localId, input);
+    actions.forEach(a => Engine.queueAction(match, localId, a));
+
     acc += frameDt;
     let steps = 0;
     while (acc >= MATCH.tick && steps < 6) {
@@ -138,40 +108,63 @@ const Game = (function () {
       snap = Engine.snapshot(match);
       handleEvents(Engine.drainEvents(match));
     }
+    draw(frameDt);
+  }
 
+  function draw(frameDt) {
     const me = snap.players[localId];
+    const cam = Input.camera;
     Render3D.update(snap, frameDt, {
       localId,
-      camYaw: Math.PI / 2,
-      camPitch: -0.32,
-      camMode,
-      aim: mouse.charging && match.ball.owner === localId
-        ? { yaw: myFacing(), elev: 0.17, power: Shared.PHYS.shotMin + (Shared.PHYS.shotMax - Shared.PHYS.shotMin) * chargeAmount() }
-        : null
+      camYaw: cam.yaw,
+      camPitch: cam.pitch,
+      camMode: cam.mode,
+      camDist: cam.dist,
+      aim: Input.aimPreview(myStats)
     });
     Render3D.render();
-    UI.updateHud(snap, me);
+    UI.updateHud(snap, me, {
+      crosshair: running && (Input.locked || document.body.classList.contains('touch')),
+      charge: Input.charging ? Math.max(0.02, Input.chargeLevel) : 0
+    });
+    if (frame % 3 === 0) UI.drawMinimap(snap, roster, localId, cam.yaw);
+    $('lock-msg').classList.toggle('show', running && !paused && !Input.locked && !Input.fallbackMouse);
   }
 
-  function nameOf(id) {
-    const r = roster && roster[id];
-    return r ? r.name : '';
-  }
+  // ── EVENTS → HUD ──────────────────────────────────────────
+  const nameOf = id => (roster && roster[id] ? roster[id].name : '?');
+  const teamOf = id => (roster && roster[id] ? roster[id].team : 0);
+  const kind = id => (teamOf(id) === 0 ? '' : 'away');
 
   function handleEvents(events) {
     for (const ev of events) {
       switch (ev.t) {
-        case 'goal':
-          UI.showGoal(ev.team, (ev.ownGoal ? 'Own goal · ' : '') + nameOf(ev.scorer));
+        case 'goal': {
+          const who = ev.scorer !== null ? nameOf(ev.scorer) : '';
+          UI.showGoal(ev.team, (ev.ownGoal ? 'Own goal · ' : '') + who);
+          UI.feed(`⚽ <b>${ev.ownGoal ? 'Own goal' : who}</b>${ev.assist !== null && ev.assist !== undefined ? ' · assist ' + nameOf(ev.assist) : ''}`, ev.team === 0 ? '' : 'away');
+          scorers.push(`${who}${ev.ownGoal ? ' (own goal)' : ''} — ${ev.team === 0 ? 'Camelias' : 'Rivals'} · ${match.half === 1 ? '1st' : '2nd'} half`);
           Render3D.shake(0.6);
           break;
-        case 'kickoff': UI.showBanner('KICK-OFF!'); break;
+        }
+        case 'save': UI.feed(`🧤 ${ev.caught ? 'Caught' : 'Saved'} by <b>${nameOf(ev.id)}</b>`, kind(ev.id)); break;
+        case 'foul': UI.feed(`🟨 Foul by <b>${nameOf(ev.by)}</b> on ${nameOf(ev.on)}`, 'gold'); UI.showBanner('FREE KICK', 1100); break;
+        case 'tackle': if (ev.ok && (ev.id === localId || ev.on === localId)) UI.feed(`<b>${nameOf(ev.id)}</b> wins the ball`, kind(ev.id)); break;
+        case 'post': UI.feed('🥅 Off the woodwork!', 'gold'); Render3D.shake(0.3); break;
+        case 'kickoff':
+          UI.showBanner('KICK-OFF!');
+          Input.centerCamera();
+          break;
         case 'halftime': UI.showBanner('HALF TIME', 2600); break;
-        case 'secondHalf': UI.showBanner('2ND HALF'); break;
-        case 'foul': UI.showBanner('FOUL!', 1000); break;
-        case 'post': Render3D.shake(0.25); break;
+        case 'secondHalf': UI.showBanner('2ND HALF'); Input.centerCamera(); break;
         case 'fulltime':
-          setTimeout(() => { if (match) UI.showResult(ev.score); running = false; }, 1500);
+          UI.showBanner('FULL TIME', 1800);
+          setTimeout(() => {
+            if (!match) return;
+            running = false;
+            Input.releaseLock();
+            UI.showResult(ev.score, scorers, roster[localId].team);
+          }, 1800);
           break;
       }
     }
@@ -179,22 +172,60 @@ const Game = (function () {
 
   // ── BOOT ──────────────────────────────────────────────────
   function boot() {
-    setupInput();
-    UI.buildCharGrid(() => { document.getElementById('btn-start').disabled = false; });
-    const on = (id, fn) => document.getElementById(id).addEventListener('click', fn);
+    if (Input.isTouchDevice()) document.body.classList.add('touch');
+
+    Input.init($('game-canvas-container'), {
+      isRunning: () => running && !paused,
+      onPause: pause,
+      onHelp: () => { pause(); UI.overlay('help-overlay', true); },
+      onView: mode => UI.showBanner(mode === 'first' ? '1ST PERSON' : '3RD PERSON', 700)
+    });
+
+    UI.buildCharGrid(() => { $('btn-start').disabled = false; });
+    UI.bindSettings(Input.settings, () => {
+      Input.saveSettings();
+      Render3D.setQuality(Input.settings.hq !== false);
+    });
+
+    const on = (id, fn) => $(id).addEventListener('click', fn);
     on('btn-play', () => UI.showScreen('select'));
     on('btn-chars', () => UI.showScreen('select'));
-    on('btn-back', () => { UI.clearSelection(); document.getElementById('btn-start').disabled = true; UI.showScreen('menu'); });
-    on('btn-start', () => { if (UI.selectedCharId) startOffline(UI.selectedCharId); });
-    on('btn-play-again', () => { stop(); UI.showScreen('select'); });
+    on('btn-online', () => UI.showBanner('Online play arrives in phase 5', 1800));
+    on('btn-settings', () => UI.overlay('settings-overlay', true));
+    on('btn-back', () => { UI.clearSelection(); $('btn-start').disabled = true; UI.showScreen('menu'); });
+    on('btn-start', () => {
+      if (!UI.selectedCharId) return;
+      startOffline(UI.selectedCharId, { halfDuration: +$('opt-half').value, botSkill: +$('opt-diff').value });
+    });
+    on('btn-play-again', () => { stop(); if (lastOpts) startOffline(lastOpts.charId, lastOpts); });
     on('btn-main-menu', () => { stop(); UI.showScreen('menu'); });
-    on('btn-resume', () => togglePause());
+    on('btn-resume', resume);
+    on('btn-pause-settings', () => UI.overlay('settings-overlay', true));
+    on('btn-pause-help', () => UI.overlay('help-overlay', true));
+    on('btn-settings-close', () => UI.overlay('settings-overlay', false));
+    on('btn-help-close', () => UI.overlay('help-overlay', false));
     on('btn-quit', () => { stop(); UI.showScreen('menu'); });
+    on('lock-msg', () => Input.requestLock());
+    $('touch-pause-btn').addEventListener('touchstart', e => { e.preventDefault(); paused ? resume() : pause(); }, { passive: false });
+
+    window.addEventListener('keydown', e => {
+      if (e.code === 'Escape' && paused) {
+        if ($('settings-overlay').classList.contains('show')) UI.overlay('settings-overlay', false);
+        else if ($('help-overlay').classList.contains('show')) UI.overlay('help-overlay', false);
+        else resume();
+      }
+    });
     window.addEventListener('resize', () => Render3D.resize());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
     UI.showScreen('menu');
   }
 
   window.addEventListener('load', boot);
 
-  return { startOffline, stop, get match() { return match; }, get localId() { return localId; } };
+  return {
+    startOffline, stop, pause, resume,
+    get match() { return match; },
+    get localId() { return localId; },
+    get snap() { return snap; }
+  };
 })();

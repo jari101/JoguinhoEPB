@@ -2,20 +2,26 @@
 // CAMELIAS FC — Menus, character select and HUD
 // ------------------------------------------------------------
 // Only touches the HTML. Game logic lives in shared/engine.js,
-// drawing in js/render3d.js, the session/loop in js/game.js.
+// drawing in js/render3d.js, controls in js/input.js and the
+// session/loop in js/game.js.
 // ============================================================
 const UI = (function () {
   'use strict';
-  const { CHARACTERS, ROLES } = Shared;
+  const { CHARACTERS, ROLES, FIELD } = Shared;
   const $ = id => document.getElementById(id);
   let selectedCharId = null;
   let onCharSelected = null;
+  let portraitFor = null;   // set by phase 3 (3D portraits)
 
-  // ── SCREENS ──────────────────────────────────────────────
+  // ── SCREENS & OVERLAYS ───────────────────────────────────
   function showScreen(name) {
     document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
     const el = $('screen-' + name);
     if (el) el.classList.add('active');
+  }
+  function overlay(id, show) {
+    const el = $(id);
+    if (el) el.classList.toggle('show', show);
   }
 
   // ── CHARACTER SELECT ─────────────────────────────────────
@@ -26,37 +32,24 @@ const UI = (function () {
     CHARACTERS.forEach(c => {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'char-card' + (c.unlocked ? '' : ' locked');
+      card.className = 'char-card';
       card.dataset.id = c.id;
       card.disabled = !c.unlocked;
       card.setAttribute('aria-label', c.unlocked ? `${c.name}, ${ROLES[c.role].label}` : 'Locked character');
-
-      const avatarWrap = document.createElement('div');
-      avatarWrap.className = 'char-avatar';
-      const avatar = document.createElement('canvas');
-      avatar.width = avatar.height = 70;
-      avatar.className = 'char-avatar-canvas';
-      drawAvatar(avatar.getContext('2d'), c, 35, 35, 30, c.unlocked);
-      avatarWrap.appendChild(avatar);
-      const num = document.createElement('div');
-      num.className = 'char-number';
-      num.textContent = c.id;
-      avatarWrap.appendChild(num);
-
-      const name = document.createElement('div');
-      name.className = 'char-name';
-      name.textContent = c.unlocked ? c.name : '???';
-      const role = document.createElement('div');
-      role.className = 'char-role-badge';
-      role.textContent = c.unlocked ? ROLES[c.role].abbr : '???';
-      if (c.unlocked) role.style.color = ROLES[c.role].color;
-
-      card.append(avatarWrap, name, role);
-      if (!c.unlocked) {
-        const lock = document.createElement('div');
-        lock.className = 'lock-overlay';
-        lock.textContent = '🔒';
-        card.appendChild(lock);
+      card.innerHTML = `
+        <span class="char-num">${c.id}</span>
+        ${c.unlocked ? '' : '<span class="char-lock" aria-hidden="true">🔒</span>'}
+        <div class="char-portrait"></div>
+        <div class="char-name">${c.unlocked ? c.name : '???'}</div>
+        <div class="role-badge role-${c.role}">${c.unlocked ? ROLES[c.role].abbr : '???'}</div>`;
+      const portrait = card.querySelector('.char-portrait');
+      const img = portraitFor && c.unlocked ? portraitFor(c) : null;
+      if (img) portrait.appendChild(img);
+      else {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 92;
+        drawAvatar(cv.getContext('2d'), c, 46, 50, 40, c.unlocked);
+        portrait.appendChild(cv);
       }
       card.addEventListener('click', () => selectChar(c.id));
       grid.appendChild(card);
@@ -72,20 +65,28 @@ const UI = (function () {
     if (onCharSelected) onCharSelected(c);
   }
 
+  const TRIGGERS = {
+    GK: 'Charges with saves',
+    DEF: 'Charges with tackles & steals',
+    MID: 'Charges with completed passes',
+    ATK: 'Charges with shots & dribbles'
+  };
+
   function refreshDetail(c) {
     const panel = $('detail-panel');
     if (!c) {
-      panel.innerHTML = '<div class="detail-empty">Select a character<br>to see details</div>';
+      panel.innerHTML = '<div class="detail-empty">Pick a player<br>to see their stats and abilities</div>';
       return;
     }
     const role = ROLES[c.role];
     const ab = c.abilities;
     panel.innerHTML = `
+      <div class="detail-preview" id="detail-preview"></div>
       <div>
         <div class="detail-name">${c.name}</div>
-        <div class="detail-role" style="color:${role.color}">${role.label} · #${c.id}</div>
+        <div class="detail-role role-${c.role}">${role.label} · #${c.id}</div>
       </div>
-      <div class="stats-section">
+      <div>
         <div class="section-title">Stats</div>
         ${statRow('Speed', c.stats.speed)}
         ${statRow('Shoot', c.stats.shooting)}
@@ -94,17 +95,20 @@ const UI = (function () {
       </div>
       <div>
         <div class="section-title">Abilities</div>
-        <div class="ability-card" style="margin-bottom:0.6rem">
-          <div class="ability-type special">Special · Q · charges over time</div>
-          <div class="ability-card-name">${ab.special.name}</div>
-          <div class="ability-card-desc">${ab.special.description}</div>
+        <div class="ability-card">
+          <div class="kind special">Special · Q</div>
+          <div class="nm">${ab.special.name}</div>
+          <div class="ds">${ab.special.description}</div>
+          <div class="how">Charges over time</div>
         </div>
         <div class="ability-card">
-          <div class="ability-type ultimate">Ultimate · E · charges by ${role.ultimateTrigger}s</div>
-          <div class="ability-card-name">${ab.ultimate.name}</div>
-          <div class="ability-card-desc">${ab.ultimate.description}</div>
+          <div class="kind ultimate">Ultimate · E</div>
+          <div class="nm">${ab.ultimate.name}</div>
+          <div class="ds">${ab.ultimate.description}</div>
+          <div class="how">${TRIGGERS[c.role]}</div>
         </div>
       </div>`;
+    if (UI.onPreview) UI.onPreview($('detail-preview'), c);
   }
 
   function statRow(label, val) {
@@ -113,31 +117,29 @@ const UI = (function () {
       <div class="stat-val">${val}</div></div>`;
   }
 
+  // Simple 2D avatar (used until the 3D portraits are ready).
   function drawAvatar(g, c, cx, cy, r, colored) {
-    const skin = colored ? c.skinColor : '#3a3a55';
-    const hair = colored ? c.hairColor : '#1a1a2e';
-    const shirt = colored ? (c.role === 'GK' ? '#ffc83d' : '#1f5cff') : '#222233';
-    g.beginPath(); g.arc(cx, cy + r * 0.6, r * 0.85, Math.PI, 0, false); g.fillStyle = shirt; g.fill();
-    g.beginPath(); g.arc(cx, cy - r * 0.08, r * 0.52, 0, Math.PI * 2); g.fillStyle = skin; g.fill();
-    g.beginPath(); g.arc(cx, cy - r * 0.08, r * 0.52, Math.PI, 0, false); g.fillStyle = hair; g.fill();
-    if (colored) {
-      g.beginPath();
-      g.arc(cx - r * 0.16, cy - r * 0.04, r * 0.07, 0, Math.PI * 2);
-      g.arc(cx + r * 0.16, cy - r * 0.04, r * 0.07, 0, Math.PI * 2);
-      g.fillStyle = '#222'; g.fill();
-    }
+    const skin = colored ? c.skinColor : '#2a3366';
+    const hair = colored ? c.hairColor : '#161c3d';
+    const shirt = colored ? (c.role === 'GK' ? '#ffc83d' : '#2f6bff') : '#1a2148';
+    g.beginPath(); g.arc(cx, cy + r * 0.95, r * 0.85, Math.PI, 0, false); g.fillStyle = shirt; g.fill();
+    g.beginPath(); g.arc(cx, cy - r * 0.08, r * 0.5, 0, Math.PI * 2); g.fillStyle = skin; g.fill();
+    g.beginPath(); g.arc(cx, cy - r * 0.12, r * 0.52, Math.PI, 0, false); g.fillStyle = hair; g.fill();
   }
 
   // ── HUD ──────────────────────────────────────────────────
+  const RING_ORB = 2 * Math.PI * 27;
+  const RING_POWER = 2 * Math.PI * 22;
+
   function setupHud(info) {
     const c = CHARACTERS.find(x => x.id === info.charId);
     $('p-hud-num').textContent = '#' + c.id;
     $('p-hud-name').textContent = c.name;
-    $('p-hud-role').textContent = ROLES[c.role].label;
+    $('p-hud-role').textContent = ROLES[info.role].label;
     $('special-name').textContent = c.abilities.special.name;
     $('ultimate-name').textContent = c.abilities.ultimate.name;
-    $('ctrl-special-name').textContent = c.abilities.special.name;
-    $('ctrl-ultimate-name').textContent = c.abilities.ultimate.name;
+    $('feed').innerHTML = '';
+    lastScore = [0, 0];
   }
 
   function fmtTime(t) {
@@ -145,55 +147,173 @@ const UI = (function () {
     return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
   }
 
-  function updateHud(snap, me) {
+  let lastScore = [0, 0];
+  const PHASE_LABEL = { halftime: 'HALF TIME', fulltime: 'FULL TIME' };
+
+  function updateHud(snap, me, extra = {}) {
     $('timer-display').textContent = fmtTime(snap.time);
-    $('half-label').textContent = snap.half === 1 ? '1ST HALF' : '2ND HALF';
-    $('score-home').textContent = snap.score[0];
-    $('score-away').textContent = snap.score[1];
-    if (!me || !me.ab) return;
-    $('special-bar').style.width = me.ab.sp + '%';
-    $('ultimate-bar').style.width = me.ab.ul + '%';
-    $('special-bar').classList.toggle('full', me.ab.sp >= 100);
-    $('ultimate-bar').classList.toggle('full', me.ab.ul >= 100);
-    $('special-active').classList.toggle('visible', me.ab.spOn);
-    $('ultimate-active').classList.toggle('visible', me.ab.ulOn);
+    $('half-label').textContent = PHASE_LABEL[snap.phase] || (snap.half === 1 ? '1ST HALF' : '2ND HALF');
+    ['score-home', 'score-away'].forEach((id, i) => {
+      if (snap.score[i] !== lastScore[i]) {
+        const el = $(id);
+        el.textContent = snap.score[i];
+        el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
+      }
+    });
+    lastScore = snap.score.slice();
+
+    // Crosshair + shot power ring
+    const ch = $('crosshair');
+    ch.classList.toggle('on', !!extra.crosshair);
+    ch.classList.toggle('charging', !!extra.charge);
+    if (extra.charge) {
+      const pf = $('power-fill');
+      pf.style.strokeDashoffset = RING_POWER * (1 - extra.charge);
+      pf.style.stroke = extra.charge > 0.85 ? '#ff6b4a' : extra.charge > 0.5 ? '#ffc83d' : '#5b8cff';
+    }
+
+    if (!me) return;
+    // Stamina
+    const st = $('stamina-fill');
+    st.style.width = me.stamina + '%';
+    st.className = 'stamina-fill' + (me.stamina < 25 ? ' low' : me.stamina < 55 ? ' mid' : '');
+
+    // Ability orbs
+    if (me.ab) {
+      orb('ab-special', 'special-state', me.ab.sp, me.ab.spOn, me.ab.spCd, me.ab.locked, 'touch-btn-special');
+      orb('ab-ultimate', 'ultimate-state', me.ab.ul, me.ab.ulOn, 0, me.ab.locked, 'touch-btn-ultimate', me.ab.ulT);
+    }
   }
 
-  // ── OVERLAYS ─────────────────────────────────────────────
-  let kickoffTimer = null;
-  function showBanner(text, ms = 1600) {
-    const el = $('kickoff-overlay');
-    $('kickoff-text').textContent = text;
-    el.style.display = 'flex';
-    clearTimeout(kickoffTimer);
-    kickoffTimer = setTimeout(() => { el.style.display = 'none'; }, ms);
+  function orb(id, stateId, charge, active, cooldown, locked, touchId, activeT) {
+    const el = $(id);
+    const ready = charge >= 100 && !active && !(cooldown > 0) && !(locked > 0);
+    el.classList.toggle('ready', ready);
+    el.classList.toggle('active', !!active);
+    el.classList.toggle('locked', locked > 0);
+    el.querySelector('.orb-fill').style.strokeDashoffset = RING_ORB * (1 - Math.min(100, charge) / 100);
+    $(stateId).textContent = locked > 0 ? `Locked ${Math.ceil(locked)}s`
+      : active ? (activeT > 0 ? `Active ${Math.ceil(activeT)}s` : 'Active!')
+      : cooldown > 0 ? `Cooldown ${Math.ceil(cooldown)}s`
+      : ready ? 'READY' : Math.floor(charge) + '%';
+    const tb = $(touchId);
+    if (tb) tb.classList.toggle('ready', ready);
   }
 
-  let goalTimer = null;
+  // ── MINIMAP ──────────────────────────────────────────────
+  function drawMinimap(snap, roster, localId, camYaw) {
+    const cv = $('minimap');
+    if (!cv || !snap) return;
+    const g = cv.getContext('2d');
+    const W = cv.width, H = cv.height, pad = 8;
+    const sx = (W - pad * 2) / FIELD.length, sz = (H - pad * 2) / FIELD.width;
+    const X = x => pad + (x + FIELD.halfL) * sx;
+    const Y = z => pad + (z + FIELD.halfW) * sz;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = 'rgba(29,107,51,0.55)';
+    g.fillRect(pad, pad, W - pad * 2, H - pad * 2);
+    g.strokeStyle = 'rgba(255,255,255,0.45)';
+    g.lineWidth = 1;
+    g.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
+    g.beginPath(); g.moveTo(X(0), pad); g.lineTo(X(0), H - pad); g.stroke();
+    g.beginPath(); g.arc(X(0), Y(0), FIELD.centerRadius * sx, 0, Math.PI * 2); g.stroke();
+    for (const s of [-1, 1]) {
+      const x0 = s < 0 ? X(-FIELD.halfL) : X(FIELD.halfL - FIELD.boxDepth);
+      g.strokeRect(x0, Y(-FIELD.boxWidth / 2), FIELD.boxDepth * sx, FIELD.boxWidth * sz);
+      g.fillStyle = '#fff';
+      g.fillRect(s < 0 ? X(-FIELD.halfL) - 3 : X(FIELD.halfL), Y(-FIELD.goalWidth / 2), 3, FIELD.goalWidth * sz);
+    }
+    snap.players.forEach(p => {
+      if (p.sentOff > 0 || p.fx.includes('invisible')) return;
+      const info = roster[p.id];
+      const me = p.id === localId;
+      g.beginPath();
+      g.arc(X(p.x), Y(p.z), me ? 5 : 3.6, 0, Math.PI * 2);
+      g.fillStyle = me ? '#ffc83d' : info.team === 0 ? '#5b8cff' : '#ff5a4a';
+      g.fill();
+      if (info.human && !me) { g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke(); }
+      if (me) {
+        // Camera direction wedge
+        g.beginPath();
+        g.moveTo(X(p.x), Y(p.z));
+        g.arc(X(p.x), Y(p.z), 16, Math.atan2(Math.cos(camYaw), Math.sin(camYaw)) - 0.4, Math.atan2(Math.cos(camYaw), Math.sin(camYaw)) + 0.4);
+        g.closePath();
+        g.fillStyle = 'rgba(255,200,61,0.25)';
+        g.fill();
+      }
+    });
+    const b = snap.ball;
+    g.beginPath();
+    g.arc(X(b.x), Y(b.z), 2.6 + Math.min(3, b.y * 0.6), 0, Math.PI * 2);
+    g.fillStyle = '#fff';
+    g.fill();
+  }
+
+  // ── EVENT FEED ───────────────────────────────────────────
+  function feed(html, kind) {
+    const f = $('feed');
+    const item = document.createElement('div');
+    item.className = 'feed-item' + (kind ? ' ' + kind : '');
+    item.innerHTML = html;
+    f.prepend(item);
+    while (f.children.length > 5) f.lastChild.remove();
+    setTimeout(() => item.remove(), 5200);
+  }
+
+  // ── BANNERS ──────────────────────────────────────────────
+  let bannerTimer = null;
+  function showBanner(text, ms = 1600, gold = false) {
+    const el = $('banner');
+    $('banner-text').textContent = text;
+    el.classList.toggle('gold', gold);
+    el.classList.add('show');
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
   function showGoal(team, scorerName) {
     const el = $('goal-flash');
-    const t = $('goal-flash-text');
-    t.textContent = 'GOAL!';
-    t.className = 'goal-flash-text ' + (team === 0 ? 'home' : 'away');
+    $('goal-flash-text').className = 'goal-text ' + (team === 0 ? 'home' : 'away');
     $('goal-flash-scorer').textContent = scorerName || '';
-    el.classList.add('show');
-    clearTimeout(goalTimer);
-    goalTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
   }
 
-  function showResult(score) {
+  function showResult(score, scorers, myTeam = 0) {
     const [h, a] = score;
+    const mine = myTeam === 0 ? h - a : a - h;
     const el = $('result-text');
-    el.textContent = h > a ? 'VICTORY!' : h < a ? 'DEFEAT' : 'DRAW';
-    el.className = 'gameover-result ' + (h > a ? 'win' : h < a ? 'lose' : 'draw');
+    el.textContent = mine > 0 ? 'VICTORY!' : mine < 0 ? 'DEFEAT' : 'DRAW';
+    el.className = 'result ' + (mine > 0 ? 'win' : mine < 0 ? 'lose' : 'draw');
     $('final-score').textContent = h + ' – ' + a;
+    $('scorers').innerHTML = (scorers || []).map(s => `<li>⚽ ${s}</li>`).join('');
     showScreen('gameover');
   }
 
+  // ── SETTINGS ─────────────────────────────────────────────
+  function bindSettings(settings, onChange) {
+    const sens = $('set-sens'), inv = $('set-invert'), aim = $('set-aim'), hq = $('set-hq');
+    sens.value = settings.sensitivity;
+    inv.checked = !!settings.invertY;
+    aim.checked = settings.showAim !== false;
+    hq.checked = settings.hq !== false;
+    const out = () => { $('sens-val').textContent = (+sens.value).toFixed(1) + '×'; };
+    out();
+    sens.addEventListener('input', () => { settings.sensitivity = +sens.value; out(); onChange(); });
+    inv.addEventListener('change', () => { settings.invertY = inv.checked; onChange(); });
+    aim.addEventListener('change', () => { settings.showAim = aim.checked; onChange(); });
+    hq.addEventListener('change', () => { settings.hq = hq.checked; onChange(); });
+  }
+
   return {
-    showScreen, buildCharGrid, selectChar, refreshDetail, setupHud, updateHud,
-    showBanner, showGoal, showResult, fmtTime,
+    showScreen, overlay, buildCharGrid, selectChar, refreshDetail, setupHud, updateHud,
+    drawMinimap, feed, showBanner, showGoal, showResult, fmtTime, bindSettings,
+    onPreview: null,
+    setPortraitProvider(fn) { portraitFor = fn; },
     get selectedCharId() { return selectedCharId; },
-    clearSelection() { selectedCharId = null; refreshDetail(null); document.querySelectorAll('.char-card').forEach(el => el.classList.remove('selected')); }
+    clearSelection() {
+      selectedCharId = null;
+      refreshDetail(null);
+      document.querySelectorAll('.char-card').forEach(el => el.classList.remove('selected'));
+    }
   };
 })();
