@@ -2,191 +2,373 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050816">
   <title>Camelias FC</title>
   <link rel="stylesheet" href="css/style.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+  <!-- If the CDN is unreachable (e.g. LAN party without internet), the Node server serves a local copy. -->
+  <script>window.THREE || document.write('<script src="vendor/three.min.js"><\/script>');</script>
 </head>
 <body>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- MAIN MENU                                               -->
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <div id="screen-menu" class="screen">
-    <div style="display:flex;flex-direction:column;align-items:center;gap:0.2rem;">
-      <div class="menu-logo">⚽</div>
-      <div class="menu-stadium-label">Welcome to</div>
-      <h1 class="menu-title">CAMELIAS FC</h1>
-      <div class="menu-subtitle">Football Legends</div>
-      <div class="menu-buttons">
-        <button class="btn btn-primary" id="btn-play">▶ &nbsp; PLAY</button>
-        <button class="btn btn-secondary" id="btn-chars">CHARACTERS</button>
-      </div>
+  <!-- ═══════════════════════ MAIN MENU ═══════════════════════ -->
+  <section id="screen-menu" class="screen screen-menu" aria-label="Main menu">
+    <div class="menu-inner">
+      <svg class="crest" viewBox="0 0 64 72" aria-hidden="true">
+        <path d="M32 2 L60 12 V36 C60 54 46 64 32 70 C18 64 4 54 4 36 V12 Z" fill="#0c1436" stroke="#2f6bff" stroke-width="3"/>
+        <path d="M32 14 L50 21 V36 C50 48 41 55 32 59 C23 55 14 48 14 36 V21 Z" fill="#2f6bff" opacity="0.25"/>
+        <circle cx="32" cy="36" r="11" fill="none" stroke="#ffc83d" stroke-width="3"/>
+        <path d="M32 25 L35 33 L32 36 L29 33 Z M43 36 L35 39 L32 36 L35 33 Z M32 47 L29 39 L32 36 L35 39 Z M21 36 L29 33 L32 36 L29 39 Z" fill="#ffc83d"/>
+      </svg>
+      <p class="eyebrow">Football Legends</p>
+      <h1 class="title">CAMELIAS <span>FC</span></h1>
+      <nav class="menu-buttons">
+        <button class="btn btn-primary btn-lg" id="btn-play">Play vs AI</button>
+        <button class="btn btn-secondary" id="btn-online">Play online</button>
+        <button class="btn btn-ghost" id="btn-chars">Characters</button>
+        <button class="btn btn-ghost" id="btn-settings">Settings</button>
+      </nav>
+      <p class="menu-foot">Mouse to look &amp; aim · WASD to move · Hold click to shoot</p>
     </div>
-  </div>
+  </section>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- CHARACTER SELECT                                        -->
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <div id="screen-select" class="screen" style="justify-content:flex-start;">
-    <div class="select-header">
-      <button class="btn btn-back" id="btn-back">← BACK</button>
-      <h2>SELECT YOUR PLAYER</h2>
-      <button class="btn btn-primary" id="btn-start" disabled>START MATCH ▶</button>
-    </div>
-
+  <!-- ═══════════════════════ CHARACTER SELECT ═══════════════════════ -->
+  <section id="screen-select" class="screen screen-select" aria-label="Choose your player">
+    <header class="topbar">
+      <button class="btn btn-ghost" id="btn-back">← Back</button>
+      <h2 id="select-title">Choose your player</h2>
+      <button class="btn btn-primary" id="btn-start" disabled>Start match →</button>
+    </header>
     <div class="select-body">
-      <!-- Character grid -->
-      <div class="characters-grid" id="char-grid">
-        <!-- Populated by JS -->
+      <div class="char-grid" id="char-grid"></div>
+      <aside class="detail" id="detail-panel"></aside>
+    </div>
+    <footer class="match-options" id="match-options">
+      <label>Game
+        <select id="opt-mode">
+          <option value="3v3">3 vs 3 · one net</option>
+          <option value="5v5" selected>5 vs 5 · one net</option>
+          <option value="7v7">7 vs 7 · full pitch</option>
+          <option value="7v7n">7 vs 7 · one net</option>
+          <option value="10v10">10 vs 10 · full pitch</option>
+        </select>
+      </label>
+      <label>Pitch
+        <select id="opt-venue">
+          <option value="random" selected>Random</option>
+          <option value="campo1/renovado">1º Campo · Renovado</option>
+          <option value="campo1/antigo">1º Campo · Antigo</option>
+          <option value="campo2/standard">2º Campo</option>
+        </select>
+      </label>
+      <label>Time
+        <select id="opt-time">
+          <option value="random" selected>Random</option>
+          <option value="day">Day</option>
+          <option value="sunset">Sunset</option>
+          <option value="night">Night</option>
+        </select>
+      </label>
+      <label>Half length
+        <select id="opt-half">
+          <option value="180">3 min</option>
+          <option value="300" selected>5 min</option>
+          <option value="600">10 min</option>
+          <option value="900">15 min</option>
+        </select>
+      </label>
+      <label>Difficulty
+        <select id="opt-diff">
+          <option value="0.86">Easy</option>
+          <option value="0.96" selected>Normal</option>
+          <option value="1.05">Hard</option>
+        </select>
+      </label>
+    </footer>
+  </section>
+
+  <!-- ═══════════════════════ ONLINE ═══════════════════════ -->
+  <section id="screen-online" class="screen screen-online" aria-label="Play online">
+    <header class="topbar">
+      <button class="btn btn-ghost" id="btn-online-back">← Back</button>
+      <h2 id="online-title">Play online</h2>
+      <span class="topbar-spacer"></span>
+    </header>
+
+    <div class="online-body">
+      <!-- Step 1: connect, then create or join a room -->
+      <div class="panel online-connect" id="online-connect">
+        <label class="field">
+          <span>Your name</span>
+          <input id="on-name" maxlength="16" autocomplete="nickname" placeholder="Player" spellcheck="false">
+        </label>
+        <button class="btn btn-primary btn-lg" id="btn-create">Create a room</button>
+        <div class="or"><span>or join a friend</span></div>
+        <div class="join-row">
+          <input id="on-code" class="code-input" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code">
+          <button class="btn btn-secondary" id="btn-join">Join</button>
+        </div>
+        <details class="server-box">
+          <summary>Server</summary>
+          <label class="field">
+            <span>Address</span>
+            <input id="on-server" spellcheck="false" autocomplete="off" placeholder="ws://192.168.1.20:8080">
+          </label>
+          <p class="note">Online play needs the game server running on a computer (<code>npm start</code>).
+            Friends on the same Wi-Fi use the address it prints.</p>
+        </details>
+        <p class="online-msg" id="online-msg" role="status"></p>
       </div>
 
-      <!-- Detail panel -->
-      <div class="detail-panel" id="detail-panel">
-        <div class="detail-empty">Select a character<br>to see details</div>
+      <!-- Step 2: the room lobby -->
+      <div class="online-lobby" id="online-lobby" hidden>
+        <div class="panel lobby-head">
+          <div>
+            <p class="eyebrow">Room code · share it with friends</p>
+            <div class="room-code" id="room-code">----</div>
+          </div>
+          <button class="btn btn-ghost" id="btn-copy-code">Copy</button>
+        </div>
+        <div class="lobby-teams">
+          <div class="panel lobby-team home"><h3><i></i>Camelias</h3><ul id="team-0"></ul></div>
+          <div class="panel lobby-team away"><h3><i></i>Rivals</h3><ul id="team-1"></ul></div>
+        </div>
+        <div class="panel lobby-actions">
+          <div class="lobby-me">
+            <button class="btn btn-secondary" id="btn-pick">Choose player</button>
+            <button class="btn btn-ghost" id="btn-switch">Switch team</button>
+            <button class="btn btn-ghost btn-ready" id="btn-ready">Ready</button>
+          </div>
+          <div class="lobby-host" id="lobby-host" hidden>
+            <label title="The game everybody gets if nobody votes in the locker room">Default game
+              <select id="on-mode">
+                <option value="3v3">3 vs 3 · one net</option>
+          <option value="5v5" selected>5 vs 5 · one net</option>
+          <option value="7v7">7 vs 7 · full pitch</option>
+          <option value="7v7n">7 vs 7 · one net</option>
+          <option value="10v10">10 vs 10 · full pitch</option>
+              </select>
+            </label>
+            <label class="check"><input type="checkbox" id="on-bots" checked> Fill empty places with bots</label>
+            <label>Half length
+              <select id="on-half">
+                <option value="180">3 min</option>
+                <option value="300">5 min</option>
+                <option value="600">10 min</option>
+                <option value="900">15 min</option>
+              </select>
+            </label>
+            <label>Bots
+              <select id="on-diff">
+                <option value="0.86">Easy</option>
+                <option value="0.96">Normal</option>
+                <option value="1.05">Hard</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" id="btn-online-start">Start match</button>
+          </div>
+          <p class="lobby-status" id="lobby-status"></p>
+          <p class="online-msg" id="lobby-msg" role="status"></p>
+        </div>
       </div>
     </div>
-  </div>
+  </section>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- GAME SCREEN                                             -->
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <div id="screen-game" class="screen" style="justify-content:flex-start;padding:0;">
-    <!-- TOP HUD -->
-    <div class="game-hud">
-      <div class="score-bar">
-        <div class="team-block">
-          <div class="team-label">CAMELIAS</div>
-          <div class="team-score" id="score-home">0</div>
+  <!-- ═══════════════════════ GAME ═══════════════════════ -->
+  <section id="screen-game" class="screen screen-game" aria-label="Match">
+    <div id="game-canvas-container" class="game-canvas"></div>
+
+    <div class="hud-top">
+      <div class="scoreboard">
+        <div class="sb-team home"><i class="sb-chip"></i><span>CAMELIAS</span></div>
+        <div class="sb-score"><span id="score-home">0</span><b>–</b><span id="score-away">0</span></div>
+        <div class="sb-team away"><span>RIVALS</span><i class="sb-chip"></i></div>
+      </div>
+      <div class="sb-clock"><span id="timer-display">05:00</span><span id="half-label">1ST HALF</span></div>
+      <div class="venue-label" id="venue-label"></div>
+      <div class="onenet" id="onenet-status" hidden></div>
+      <div class="net-info" id="net-info" hidden></div>
+    </div>
+
+    <canvas id="minimap" class="minimap" width="220" height="142" aria-hidden="true"></canvas>
+    <div id="feed" class="feed" aria-live="polite"></div>
+
+    <div class="crosshair" id="crosshair" aria-hidden="true">
+      <svg viewBox="0 0 64 64">
+        <circle class="power-track" cx="32" cy="32" r="22"/>
+        <circle class="power-fill" id="power-fill" cx="32" cy="32" r="22"/>
+      </svg>
+      <i class="dot"></i>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="ability" id="ab-special">
+        <div class="orb">
+          <svg viewBox="0 0 64 64"><circle class="orb-track" cx="32" cy="32" r="27"/><circle class="orb-fill" cx="32" cy="32" r="27"/></svg>
+          <span class="orb-key">Q</span>
         </div>
-        <div class="score-divider">–</div>
-        <div class="timer-block">
-          <div class="timer-label">TIME</div>
-          <div class="timer-display" id="timer-display">03:00</div>
-          <div class="half-label" id="half-label">1ST HALF</div>
-        </div>
-        <div class="score-divider">–</div>
-        <div class="team-block away">
-          <div class="team-label">RIVALS</div>
-          <div class="team-score" id="score-away">0</div>
+        <div class="ability-text"><span class="ability-type">Special</span><span class="ability-name" id="special-name">–</span><span class="ability-state" id="special-state"></span></div>
+      </div>
+
+      <div class="player-card">
+        <div class="pc-num" id="p-hud-num">#1</div>
+        <div class="pc-info"><span class="pc-name" id="p-hud-name">Player</span><span class="pc-role" id="p-hud-role">Goalkeeper</span></div>
+        <div class="stamina" title="Stamina"><div class="stamina-fill" id="stamina-fill"></div></div>
+      </div>
+
+      <div class="ability ultimate" id="ab-ultimate">
+        <div class="ability-text"><span class="ability-type">Ultimate</span><span class="ability-name" id="ultimate-name">–</span><span class="ability-state" id="ultimate-state"></span></div>
+        <div class="orb">
+          <svg viewBox="0 0 64 64"><circle class="orb-track" cx="32" cy="32" r="27"/><circle class="orb-fill" cx="32" cy="32" r="27"/></svg>
+          <span class="orb-key">E</span>
         </div>
       </div>
     </div>
 
-    <!-- 3D VIEWPORT -->
-    <div id="game-canvas-container" style="display:block;width:100%;flex:1;overflow:hidden;position:relative;">
-      <div id="cam-view-indicator" class="cam-view-indicator">3RD PERSON</div>
-    </div>
+    <div class="hint" id="hint">H · Controls &nbsp; V · View &nbsp; Esc · Pause</div>
+    <button class="lock-msg" id="lock-msg">Click to play — the mouse controls the camera</button>
 
-    <!-- BOTTOM ABILITIES HUD -->
-    <div class="abilities-hud">
-      <div class="ability-hud-slot">
-        <div class="ability-hud-header">
-          <div class="ability-hud-label">SPECIAL</div>
-          <div class="ability-key touch-hide-key">Q</div>
-        </div>
-        <div class="ability-bar-track">
-          <div class="ability-bar-fill special-fill" id="special-bar"></div>
-        </div>
-        <div class="ability-hud-name" id="special-name">–</div>
-        <div class="ability-hud-active" id="special-active">ACTIVE!</div>
-      </div>
-
-      <div class="player-hud-info">
-        <div class="player-hud-number" id="p-hud-num">#1</div>
-        <div class="player-hud-name" id="p-hud-name">Player</div>
-        <div class="player-hud-role" id="p-hud-role">GK</div>
-      </div>
-
-      <div class="ability-hud-slot" style="align-items:flex-end;">
-        <div class="ability-hud-header">
-          <div class="ability-hud-label">ULTIMATE</div>
-          <div class="ability-key touch-hide-key">E</div>
-        </div>
-        <div class="ability-bar-track">
-          <div class="ability-bar-fill ultimate-fill" id="ultimate-bar"></div>
-        </div>
-        <div class="ability-hud-name" id="ultimate-name">–</div>
-        <div class="ability-hud-active" id="ultimate-active">ACTIVE!</div>
-      </div>
-    </div>
-
-    <div class="controls-panel touch-hide-key" id="controls-panel">
-      <div class="ctrl-row"><span class="ctrl-key">WASD</span><span class="ctrl-desc">Move</span></div>
-      <div class="ctrl-row"><span class="ctrl-key">SPACE</span><span class="ctrl-desc">Kick</span></div>
-      <div class="ctrl-row"><span class="ctrl-key">L-CLK</span><span class="ctrl-desc">Pass / Tackle</span></div>
-      <div class="ctrl-row"><span class="ctrl-key">R-CLK</span><span class="ctrl-desc">Kick Hard / Tackle</span></div>
-      <div class="ctrl-row ctrl-ability"><span class="ctrl-key ctrl-key-q">Q</span><span class="ctrl-desc" id="ctrl-special-name">Special</span></div>
-      <div class="ctrl-row ctrl-ability"><span class="ctrl-key ctrl-key-e">E</span><span class="ctrl-desc" id="ctrl-ultimate-name">Ultimate</span></div>
-      <div class="ctrl-row"><span class="ctrl-key">V</span><span class="ctrl-desc">Toggle View</span></div>
-      <div class="ctrl-row"><span class="ctrl-key">ESC</span><span class="ctrl-desc">Pause</span></div>
-    </div>
-
-    <!-- Touch controls (mobile/coarse pointer) -->
+    <!-- Touch controls (phones & tablets) -->
     <div class="touch-controls" id="touch-controls">
       <div class="joystick-zone" id="joystick-zone">
-        <div class="joystick-base" id="joystick-base">
-          <div class="joystick-knob" id="joystick-knob"></div>
-        </div>
+        <div class="joystick-base" id="joystick-base"><div class="joystick-knob" id="joystick-knob"></div></div>
       </div>
-      <div class="action-btns" id="action-btns">
-        <button class="touch-btn touch-special" id="touch-btn-special">S</button>
-        <button class="touch-btn touch-ultimate" id="touch-btn-ultimate">U</button>
-        <button class="touch-btn touch-pass" id="touch-btn-pass">PASS</button>
-        <button class="touch-btn touch-power-kick" id="touch-btn-power-kick">PWR</button>
-        <button class="touch-btn touch-kick" id="touch-btn-kick">KICK</button>
+      <div class="touch-look-zone" id="touch-look-zone"></div>
+      <div class="touch-btns">
+        <button class="tbtn tbtn-ability" id="touch-btn-special">Q</button>
+        <button class="tbtn tbtn-ability ult" id="touch-btn-ultimate">E</button>
+        <button class="tbtn tbtn-sm" id="touch-btn-view">VIEW</button>
+        <button class="tbtn" id="touch-btn-sprint">SPRINT</button>
+        <button class="tbtn" id="touch-btn-jump">JUMP</button>
+        <button class="tbtn tbtn-md" id="touch-btn-pass">PASS</button>
+        <button class="tbtn tbtn-lg" id="touch-btn-shoot">SHOOT</button>
+      </div>
+      <button class="touch-pause" id="touch-pause-btn" aria-label="Pause">❚❚</button>
+    </div>
+
+    <!-- Locker room (before the match): replaces the match HUD -->
+    <div class="locker-ui" id="locker-ui" hidden>
+      <div class="locker-top">
+        <div class="locker-title">LOCKER ROOM · <span id="locker-team">CAMELIAS</span></div>
+        <div class="locker-timer" id="locker-timer">0:30</div>
+        <div class="locker-hint" id="locker-hint"></div>
+      </div>
+      <i class="locker-cross" id="locker-cross" aria-hidden="true"></i>
+      <div class="locker-bottom">
+        <span class="locker-status" id="locker-status"></span>
+        <button class="btn btn-primary" id="btn-locker-ready">I'm ready</button>
       </div>
     </div>
-    <button class="touch-pause-btn" id="touch-pause-btn">⏸</button>
-  </div>
+  </section>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- PAUSE SCREEN                                            -->
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <div id="screen-pause" class="screen">
-    <div class="pause-inner">
-      <div class="pause-title">PAUSED</div>
-      <button class="btn btn-primary" id="btn-resume">▶ RESUME</button>
-      <button class="btn btn-secondary" id="btn-quit">QUIT MATCH</button>
+  <!-- ═══════════════════════ GAME OVER ═══════════════════════ -->
+  <section id="screen-gameover" class="screen screen-gameover" aria-label="Full time">
+    <div class="panel gameover-panel">
+      <p class="eyebrow">Full time</p>
+      <div class="result" id="result-text">DRAW</div>
+      <div class="final">
+        <span class="final-team home">CAMELIAS</span>
+        <span class="final-score" id="final-score">0 – 0</span>
+        <span class="final-team away">RIVALS</span>
+      </div>
+      <ul class="scorers" id="scorers"></ul>
+      <div class="row">
+        <button class="btn btn-primary" id="btn-play-again">Play again</button>
+        <button class="btn btn-ghost" id="btn-main-menu">Main menu</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════ OVERLAYS ═══════════════════════ -->
+  <div class="overlay" id="pause-overlay" role="dialog" aria-label="Paused">
+    <div class="panel pause-panel">
+      <h2>Paused</h2>
+      <p class="pause-note" id="pause-note" hidden>Online matches keep going while this menu is open.</p>
+      <button class="btn btn-primary" id="btn-resume">Resume</button>
+      <button class="btn btn-ghost" id="btn-pause-settings">Settings</button>
+      <button class="btn btn-ghost" id="btn-pause-help">Controls</button>
+      <button class="btn btn-danger" id="btn-quit">Quit match</button>
     </div>
   </div>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- GAME OVER SCREEN                                        -->
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <div id="screen-gameover" class="screen">
-    <div class="gameover-inner">
-      <div class="gameover-result" id="result-text">MATCH OVER</div>
-      <div class="gameover-score" id="final-score">0 – 0</div>
-      <div class="gameover-labels">
-        <span>CAMELIAS</span>
-        <span>RIVALS</span>
-      </div>
-      <div class="menu-buttons" style="margin-top:1rem;">
-        <button class="btn btn-primary" id="btn-play-again">PLAY AGAIN</button>
-        <button class="btn btn-secondary" id="btn-main-menu">MAIN MENU</button>
-      </div>
+  <div class="overlay" id="settings-overlay" role="dialog" aria-label="Settings">
+    <div class="panel settings-panel">
+      <h2>Settings</h2>
+      <label class="setting">
+        <span>Mouse sensitivity <output id="sens-val">1.0×</output></span>
+        <input type="range" id="set-sens" min="0.2" max="2.5" step="0.1" value="1">
+      </label>
+      <label class="setting check"><input type="checkbox" id="set-invert"> <span>Invert vertical look</span></label>
+      <label class="setting check"><input type="checkbox" id="set-aim" checked> <span>Show shot preview line</span></label>
+      <label class="setting check"><input type="checkbox" id="set-hq" checked> <span>High quality graphics (shadows)</span></label>
+      <label class="setting check"><input type="checkbox" id="set-sound" checked> <span>Sound effects</span></label>
+      <button class="btn btn-primary" id="btn-settings-close">Done</button>
     </div>
   </div>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- OVERLAYS                                                -->
-  <!-- ═══════════════════════════════════════════════════════ -->
+  <div class="overlay" id="help-overlay" role="dialog" aria-label="Controls">
+    <div class="panel help-panel">
+      <h2>Controls</h2>
+      <div class="help-cols">
+        <dl>
+          <dt>Mouse</dt><dd>Look &amp; aim (look up = higher shot)</dd>
+          <dt>W A S D</dt><dd>Move (relative to the camera)</dd>
+          <dt>Shift</dt><dd>Sprint (uses stamina)</dd>
+          <dt>Hold left click</dt><dd>Charge &amp; shoot · hold A/D to curl</dd>
+          <dt>Left click</dt><dd>No ball: slide tackle</dd>
+          <dt>Right click</dt><dd>Pass · hold for a lob</dd>
+          <dt>Right click</dt><dd>No ball: call for the ball</dd>
+          <dt>Space</dt><dd>Jump / header · keeper: dive</dd>
+          <dt>Q · E</dt><dd>Special · Ultimate</dd>
+          <dt>V · C · Wheel</dt><dd>View · re-centre camera · zoom</dd>
+        </dl>
+        <dl>
+          <dt>Gamepad</dt><dd></dd>
+          <dt>Left stick</dt><dd>Move</dd>
+          <dt>Right stick</dt><dd>Camera</dd>
+          <dt>RT</dt><dd>Hold to shoot</dd>
+          <dt>A · Y</dt><dd>Pass · Lob</dd>
+          <dt>B</dt><dd>Jump / dive</dd>
+          <dt>LT</dt><dd>Sprint</dd>
+          <dt>LB · RB</dt><dd>Special · Ultimate</dd>
+        </dl>
+      </div>
+      <div class="help-rules">
+        <h3>One-net games (3v3, 5v5, 7v7 one net)</h3>
+        <p>Both teams attack the same goal, which a neutral keeper defends. When your team wins the ball,
+          take it back past the <b>line</b> (the front of the big area, drawn across the whole pitch) before you shoot.
+          If the other team <b>steals</b> the ball, they have to go back first, and so do you if you steal it back.
+          A touch that doesn't win the ball doesn't count.</p>
+      </div>
+      <button class="btn btn-primary" id="btn-help-close">Got it</button>
+    </div>
+  </div>
 
-  <!-- Goal flash -->
+  <div class="banner" id="banner"><span id="banner-text">KICK-OFF</span></div>
+
   <div class="goal-flash" id="goal-flash">
-    <div class="goal-flash-text home" id="goal-flash-text">GOAL!</div>
-    <div class="goal-flash-scorer" id="goal-flash-scorer"></div>
+    <div class="goal-text" id="goal-flash-text">GOAL!</div>
+    <div class="goal-scorer" id="goal-flash-scorer"></div>
   </div>
 
-  <!-- Kickoff countdown -->
-  <div class="kickoff-overlay" id="kickoff-overlay" style="display:none;">
-    <div class="kickoff-text" id="kickoff-text">KICK-OFF!</div>
-  </div>
-
-  <!-- Scripts -->
-  <script src="js/characters.js"></script>
+  <!-- Scripts: shared/ is the game itself (also used by the server),
+       js/ is everything that only the browser needs. -->
+  <script src="shared/constants.js"></script>
+  <script src="shared/maps.js"></script>
+  <script src="shared/locker.js"></script>
+  <script src="shared/characters.js"></script>
+  <script src="shared/abilities.js"></script>
+  <script src="shared/engine.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/humans.js"></script>
+  <script src="js/venue.js"></script>
   <script src="js/render3d.js"></script>
+  <script src="js/locker.js"></script>
+  <script src="js/input.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/online.js"></script>
   <script src="js/game.js"></script>
 
 </body>

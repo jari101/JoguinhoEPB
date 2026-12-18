@@ -1,1468 +1,462 @@
 // ============================================================
-// CAMELIAS FC — Game Engine
+// CAMELIAS FC — Game session & main loop
+// ------------------------------------------------------------
+// Offline: the browser runs shared/engine.js itself at a FIXED
+// 60 steps per second (so physics behaves the same on every PC)
+// and draws as fast as the screen allows.
+// Online: the server runs the match; js/net.js sends our controls
+// and gives us a smooth snapshot to draw every frame.
 // ============================================================
+const Game = (function () {
+  'use strict';
+  const Engine = Shared.Engine;
+  const Maps = Shared.Maps;
+  const { MATCH, CHARACTERS } = Shared;
+  const $ = id => document.getElementById(id);
 
-// ── CONSTANTS ────────────────────────────────────────────────
-const FIELD = {
-  logicalW: 1050,
-  logicalH: 680,
-  goalW: 120,
-  goalDepth: 24,
-  cornerR: 60,
-  penaltyW: 320,
-  penaltyH: 160,
-  centerR: 90,
-  lineW: 3
-};
+  let match = null;
+  let localId = null;
+  let roster = null;
+  let running = false;
+  let paused = false;
+  let lastTs = null;
+  let acc = 0;
+  let snap = null;
+  let frame = 0;
+  let scorers = [];
+  let myStats = null;
+  let lastOpts = null;
+  let mode = 'offline';   // 'offline' | 'online'
+  let active = false;     // a match screen (or its result) is showing
+  let session = 0;        // changes every match, so old timers can tell they're stale
+  let netInfoT = 0;
+  let info = null;        // venue, game mode and pitch size of this match
 
-const PHYS = {
-  playerRadius: 18,
-  ballRadius: 10,
-  friction: 0.982,
-  maxBallSpeed: 130,
-  playerSpeed: 59,
-  kickForce: 90,
-  kickRange: 40,
-  kickCooldown: 0.45,
-  saveRange: 54,       // base GK range multiplier base
-  tackleRange: 48,
-  tackleCooldown: 1.0
-};
+  // "random" or a fixed choice from the menus → a real venue
+  function resolveVenue(pitch, time) {
+    const v = Maps.pickVenue();
+    if (pitch && pitch !== 'random') { const [map, variant] = pitch.split('/'); v.map = map; v.variant = variant; }
+    if (time && time !== 'random') v.time = time;
+    return Maps.cleanVenue(v);
+  }
 
-const MATCH = {
-  halfDuration: 900,   // seconds per half (15 min each = 30 min total)
-  aiTickRate: 0.06,    // AI recalculates every N seconds
-  goalResetDelay: 2.2  // seconds before kick-off after goal
-};
-
-// Colour palette mirrored from CSS
-const CLR = {
-  fieldDark:  '#1a5c2a',
-  fieldLight: '#1e6830',
-  line:       '#ffffff',
-  homeShirt:  '#1a4fff',
-  awayShirt:  '#cc2200',
-  ball:       '#ffffff',
-  bgDark:     '#03050f',
-  gold:       '#ffd700',
-  highlight:  '#4d80ff'
-};
-
-// ── STATE ─────────────────────────────────────────────────────
-let appState = 'menu';     // menu | select | game | gameover | pause
-let selectedCharId = null;
-let prevState = null;
-
-// Game runtime (populated in startGame)
-let G = null;
-
-// DOM references (populated in init())
-let els;
-
-// Input
-const keys = {};
-
-const touchState = {
-  joystick: { active: false, touchId: null, dx: 0, dy: 0 },
-  kick: false,
-  specialFired: false,
-  ultimateFired: false,
-  passFired: false,
-  powerKickFired: false,
-};
-
-// ── INIT ──────────────────────────────────────────────────────
-window.addEventListener('load', () => {
-  els = {
-    screens: {
-      menu:     document.getElementById('screen-menu'),
-      select:   document.getElementById('screen-select'),
-      game:     document.getElementById('screen-game'),
-      gameover: document.getElementById('screen-gameover'),
-      pause:    document.getElementById('screen-pause')
-    },
-    charGrid:      document.getElementById('char-grid'),
-    detailPanel:   document.getElementById('detail-panel'),
-    btnPlay:       document.getElementById('btn-play'),
-    btnChars:      document.getElementById('btn-chars'),
-    btnBack:       document.getElementById('btn-back'),
-    btnStart:      document.getElementById('btn-start'),
-    btnPlayAgain:  document.getElementById('btn-play-again'),
-    btnMainMenu:   document.getElementById('btn-main-menu'),
-    btnResume:     document.getElementById('btn-resume'),
-    btnQuit:       document.getElementById('btn-quit'),
-    scoreHome:     document.getElementById('score-home'),
-    scoreAway:     document.getElementById('score-away'),
-    timerDisplay:  document.getElementById('timer-display'),
-    halfLabel:     document.getElementById('half-label'),
-    specialBar:    document.getElementById('special-bar'),
-    ultimateBar:   document.getElementById('ultimate-bar'),
-    specialName:   document.getElementById('special-name'),
-    ultimateName:  document.getElementById('ultimate-name'),
-    specialActive: document.getElementById('special-active'),
-    ultimateActive:document.getElementById('ultimate-active'),
-    pHudNum:       document.getElementById('p-hud-num'),
-    pHudName:      document.getElementById('p-hud-name'),
-    pHudRole:      document.getElementById('p-hud-role'),
-    goalFlash:     document.getElementById('goal-flash'),
-    goalFlashText: document.getElementById('goal-flash-text'),
-    goalFlashScorer:document.getElementById('goal-flash-scorer'),
-    resultText:    document.getElementById('result-text'),
-    finalScore:    document.getElementById('final-score'),
-    kickoffOverlay:document.getElementById('kickoff-overlay'),
-    kickoffText:   document.getElementById('kickoff-text'),
-    ctrlSpecialName: document.getElementById('ctrl-special-name'),
-    ctrlUltimateName: document.getElementById('ctrl-ultimate-name')
-  };
-
-  setupEvents();
-  setupTouchControls();
-  buildCharGrid();
-  window.addEventListener('resize', () => { resize3D(); });
-  window.addEventListener('orientationchange', () => setTimeout(resize3D, 100));
-
-  showScreen('menu');
-});
-
-
-// ── SCREEN MANAGEMENT ─────────────────────────────────────────
-function showScreen(name) {
-  Object.values(els.screens).forEach(s => s.classList.remove('active'));
-  if (els.screens[name]) els.screens[name].classList.add('active');
-  appState = name;
-}
-
-// ── EVENTS ────────────────────────────────────────────────────
-function setupEvents() {
-  els.btnPlay.addEventListener('click', () => showScreen('select'));
-  els.btnChars.addEventListener('click', () => showScreen('select'));
-  els.btnBack.addEventListener('click', () => { selectedCharId = null; refreshDetail(); showScreen('menu'); });
-  els.btnStart.addEventListener('click', () => {
-    if (selectedCharId !== null) startGame(selectedCharId);
-  });
-  els.btnPlayAgain.addEventListener('click', () => {
-    showScreen('select');
-  });
-  els.btnMainMenu.addEventListener('click', () => {
-    selectedCharId = null;
-    refreshDetail();
-    showScreen('menu');
-  });
-  els.btnResume.addEventListener('click', resumeGame);
-  els.btnQuit.addEventListener('click', () => {
-    if (G) G = null;
-    showScreen('menu');
-  });
-
-  window.addEventListener('keydown', e => {
-    keys[e.code] = true;
-    if (e.code === 'Escape') {
-      if (appState === 'game') pauseGame();
-      else if (appState === 'pause') resumeGame();
-    }
-    if (e.code === 'KeyV' && appState === 'game' && G && !G.paused) {
-      const view = toggleCameraView();
-      const indicator = document.getElementById('cam-view-indicator');
-      if (indicator) {
-        indicator.textContent = view === 'first' ? '1ST PERSON' : '3RD PERSON';
-        indicator.classList.add('cam-view-flash');
-        setTimeout(() => indicator.classList.remove('cam-view-flash'), 800);
-      }
-    }
-  });
-  window.addEventListener('keyup', e => { keys[e.code] = false; });
-
-  // Mouse clicks on game canvas: left = pass/tackle, right = power kick/tackle
-  const gameCanvasContainer = document.getElementById('game-canvas-container');
-  if (gameCanvasContainer) {
-    gameCanvasContainer.addEventListener('contextmenu', e => e.preventDefault());
-    gameCanvasContainer.addEventListener('mousedown', e => {
-      if (appState !== 'game' || !G || G.paused) return;
-      if (e.button === 0) touchState.passFired = true;
-      if (e.button === 2) touchState.powerKickFired = true;
+  // ── START / STOP ──────────────────────────────────────────
+  function startOffline(charId, opts = {}) {
+    lastOpts = { charId, ...opts };
+    mode = 'offline';
+    match = Engine.createMatch({
+      humans: [{ key: 'local', name: 'You', charId, team: 0 }],
+      halfDuration: opts.halfDuration || MATCH.defaultHalf,
+      botSkill: opts.botSkill || 0.96,
+      mode: opts.mode || '5v5',
+      venue: resolveVenue(opts.pitch, opts.time),   // re-rolled every match when "Random"
+      fillBots: true
+    });
+    info = Engine.matchInfo(match);
+    const me = Engine.playerByKey(match, 'local');
+    localId = me.id;
+    roster = Engine.roster(match);
+    snap = Engine.snapshot(match);
+    // First a short visit to the locker room (you're the captain), then kick-off.
+    const s = ++session;
+    active = true;
+    UI.showScreen('game');
+    requestAnimationFrame(() => {
+      if (s !== session) return;
+      Locker.open({
+        team: roster[localId].team, solo: true, duration: Shared.Locker.TIME.solo,
+        people: roster.filter(p => p.team === roster[localId].team).map(p => ({
+          id: p.id, name: p.name, charId: p.charId, role: p.role, human: p.human, isMe: p.id === localId
+        })),
+        modes: null, send: null,
+        onDone: () => { if (s !== session) return; Locker.close(); beginSession(roster[localId]); }
+      });
     });
   }
-}
 
-// ── TOUCH CONTROLS ────────────────────────────────────────────
-function setupTouchControls() {
-  const zone          = document.getElementById('joystick-zone');
-  const knob          = document.getElementById('joystick-knob');
-  const btnKick       = document.getElementById('touch-btn-kick');
-  const btnSpecial    = document.getElementById('touch-btn-special');
-  const btnUltimate   = document.getElementById('touch-btn-ultimate');
-  const btnPass       = document.getElementById('touch-btn-pass');
-  const btnPowerKick  = document.getElementById('touch-btn-power-kick');
-  const btnPause      = document.getElementById('touch-pause-btn');
+  // Online: the server opened the locker room (m = { team, you, people, bots, left, choices, def })
+  function startLocker(m) {
+    if (active) stop();
+    mode = 'online';
+    match = null;
+    info = null;
+    active = true;
+    const s = ++session;
+    UI.showScreen('game');
+    requestAnimationFrame(() => {
+      if (s !== session) return;
+      Locker.open({
+        team: m.team, solo: false, duration: m.left,
+        people: m.people.map(p => ({ ...p, isMe: p.id === m.you }))
+          .concat((m.bots || []).map((charId, i) => ({ id: 'bot' + i, name: 'Bot', charId, human: false }))),
+        modes: m.choices ? { choices: m.choices, def: m.def } : null,
+        send: msg => Net.send(msg)
+      });
+    });
+  }
 
-  if (!zone) return;
+  // m = the server's start message { roster, you, opts, code, info }
+  function startOnline(m) {
+    if (Locker.isOpen) Locker.close();
+    if (active) stop();
+    mode = 'online';
+    match = null;
+    info = m.info;
+    roster = m.roster;
+    localId = m.you;
+    snap = null;
+    lastOpts = null;
+    beginSession(roster[localId]);
+  }
 
-  // Joystick – touchstart anywhere in the zone
-  zone.addEventListener('touchstart', e => {
-    e.preventDefault();
-    const t = e.changedTouches[0];
-    touchState.joystick.active  = true;
-    touchState.joystick.touchId = t.identifier;
-    moveKnob(t.clientX, t.clientY, knob);
-  }, { passive: false });
+  function beginSession(me) {
+    session++;
+    active = true;
+    scorers = [];
+    myStats = Engine.charById(me.charId).stats;
+    $('pause-note').hidden = mode !== 'online';
+    $('btn-resume').textContent = mode === 'online' ? 'Back to the match' : 'Resume';
+    $('btn-quit').textContent = mode === 'online' ? 'Leave room' : 'Quit match';
+    $('btn-play-again').textContent = mode === 'online' ? 'Back to lobby' : 'Play again';
+    $('btn-main-menu').textContent = mode === 'online' ? 'Leave room' : 'Main menu';
+    $('net-info').hidden = mode !== 'online';
 
-  zone.addEventListener('touchmove', e => {
-    e.preventDefault();
-    for (const t of e.changedTouches) {
-      if (t.identifier === touchState.joystick.touchId) moveKnob(t.clientX, t.clientY, knob);
+    UI.showScreen('game');
+    UI.setupHud(me);
+    UI.setMatch(info, me.team);
+    Input.reset(Engine.attackDir(info, me.team) > 0 ? Math.PI / 2 : -Math.PI / 2);
+    // Wait one frame so the game screen has its real size before WebGL starts.
+    requestAnimationFrame(() => {
+      Render3D.init($('game-canvas-container'));
+      Render3D.setQuality(Input.settings.hq !== false);
+      Render3D.setMatch(info);
+      Render3D.setRoster(roster);
+      running = true;
+      paused = false;
+      lastTs = null;
+      acc = 0;
+      const ritual = snap && snap.phase === 'ritual';
+      UI.showBanner(ritual ? 'THE CAPTAINS' : 'KICK-OFF!', ritual ? 1500 : undefined);
+      const gm = Maps.MODES[info.mode];
+      UI.feed(`📍 <b>${Maps.venueName(info.venue)}</b>${gm ? ' · ' + gm.name : ''}`, 'gold');
+      if (info.oneNet) UI.feed('One net: take the ball back past the big area\'s line before you shoot.', 'gold');
+      if (ritual) {
+        const caps = roster.filter(p => p.captain && p.team < 2).map(p => `<b>${p.nick || p.name}</b>`);
+        UI.feed(`🤝 Captains ${caps.join(' and ')} meet in the middle${mode === 'offline' ? ' · Enter skips' : ''}`, 'gold');
+      }
+      Sfx.unlock();
+      Sfx.startAmbience();
+      Sfx.whistle(1);
+      Input.requestLock();
+      requestAnimationFrame(loop);
+    });
+  }
+
+  function stop() {
+    if (Locker.isOpen) Locker.close();
+    running = false;
+    paused = false;
+    active = false;
+    match = null;
+    session++;
+    UI.overlay('pause-overlay', false);
+    Input.releaseLock();
+    Render3D.reset();
+    Sfx.stopAmbience();
+  }
+
+  function pause() {
+    if (!running || paused) return;
+    paused = true;
+    Input.releaseLock();   // give the mouse back so menu buttons can be clicked
+    UI.overlay('pause-overlay', true);
+    if (mode === 'online') Net.tick(0, idleInput(), [], true); // stop running while we're in the menu
+  }
+  function resume() {
+    if (!running) return;
+    paused = false;
+    lastTs = null;
+    UI.overlay('pause-overlay', false);
+    UI.overlay('settings-overlay', false);
+    UI.overlay('help-overlay', false);
+    Input.requestLock();
+  }
+
+  // ── MAIN LOOP ─────────────────────────────────────────────
+  function loop(ts) {
+    if (!running) return;
+    requestAnimationFrame(loop);
+    if (lastTs === null) lastTs = ts;
+    const frameDt = Math.min(0.1, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (mode === 'online') return onlineFrame(frameDt);
+    if (paused) return;
+    frame++;
+
+    const meSnap = snap.players[localId];
+    const { input, actions } = Input.update(frameDt, { me: meSnap, ball: snap.ball });
+    Engine.setInput(match, localId, input);
+    actions.forEach(a => Engine.queueAction(match, localId, a));
+
+    acc += frameDt;
+    let steps = 0;
+    while (acc >= MATCH.tick && steps < 6) {
+      Engine.step(match, MATCH.tick);
+      acc -= MATCH.tick;
+      steps++;
     }
-  }, { passive: false });
+    if (steps) {
+      snap = Engine.snapshot(match);
+      handleEvents(Engine.drainEvents(match));
+    }
+    draw(frameDt);
+  }
 
-  const resetJoystick = e => {
-    for (const t of e.changedTouches) {
-      if (t.identifier === touchState.joystick.touchId) {
-        touchState.joystick.active  = false;
-        touchState.joystick.touchId = null;
-        touchState.joystick.dx      = 0;
-        touchState.joystick.dy      = 0;
-        knob.style.transform = 'translate(-50%, -50%)';
+  // Online: the server plays the match; we send controls and draw its snapshots.
+  function onlineFrame(frameDt) {
+    frame++;
+    if (!snap) snap = Net.view(0);
+    if (!snap) return;                       // waiting for the first snapshot
+    let input = idleInput(), actions = [];
+    if (!paused) ({ input, actions } = Input.update(frameDt, { me: snap.players[localId], ball: snap.ball }));
+    Net.tick(frameDt, input, actions);
+    snap = Net.view(frameDt) || snap;
+    handleEvents(Net.drainEvents());
+    draw(frameDt);
+    if ((netInfoT -= frameDt) <= 0) {
+      netInfoT = 0.5;
+      const p = Net.ping;
+      $('net-info').textContent = `ROOM ${Online.code}` + (p !== null ? ` · ${p} ms` : '');
+      $('net-info').classList.toggle('slow', p !== null && p > 150);
+    }
+  }
+  function idleInput() {
+    return { mx: 0, mz: 0, sprint: false, charging: false, aimYaw: Input.camera.yaw, aimElev: 0.1 };
+  }
+
+  function draw(frameDt) {
+    const me = snap.players[localId];
+    const cam = Input.camera;
+    Render3D.update(snap, frameDt, {
+      localId,
+      camYaw: cam.yaw,
+      camPitch: cam.pitch,
+      camMode: cam.mode,
+      camDist: cam.dist,
+      aim: Input.aimPreview(myStats),
+      charging: Input.charging ? Input.chargeLevel : 0,
+      alphaFor
+    });
+    Render3D.render();
+    UI.updateHud(snap, me, {
+      crosshair: running && (Input.locked || document.body.classList.contains('touch')),
+      charge: Input.charging ? Math.max(0.02, Input.chargeLevel) : 0
+    });
+    if (frame % 3 === 0) UI.drawMinimap(snap, roster, localId, cam.yaw);
+    $('lock-msg').classList.toggle('show', running && !paused && !Input.locked && !Input.fallbackMouse);
+  }
+
+  // Invisible players (Fantasma): faint for teammates, almost gone for enemies
+  function alphaFor(s) {
+    if (!s.fx || !s.fx.includes('ghost')) return 1;
+    return roster[s.id].team === roster[localId].team ? 0.4 : 0.07;
+  }
+
+  // ── EVENTS → HUD ──────────────────────────────────────────
+  const OUT_LABEL = { kickin: 'KICK-IN', corner: 'CORNER', goalkick: 'GOAL KICK', keeper: "KEEPER'S BALL" };
+  const TEAM_WORD = ['Camelias', 'Rivals', 'Keeper'];
+  let noGoalUntil = 0;
+  const nameOf = id => (roster && roster[id] ? roster[id].name : '?');
+  const teamOf = id => (roster && roster[id] ? roster[id].team : 0);
+  const kind = id => (teamOf(id) === 0 ? '' : 'away');
+
+  function handleEvents(events) {
+    for (const ev of events) {
+      switch (ev.t) {
+        case 'goal': {
+          const who = ev.scorer !== null ? nameOf(ev.scorer) : '';
+          UI.showGoal(ev.team, (ev.ownGoal ? 'Own goal · ' : '') + who);
+          UI.feed(`⚽ <b>${ev.ownGoal ? 'Own goal' : who}</b>${ev.assist !== null && ev.assist !== undefined ? ' · assist ' + nameOf(ev.assist) : ''}`, ev.team === 0 ? '' : 'away');
+          scorers.push(`${who}${ev.ownGoal ? ' (own goal)' : ''} — ${ev.team === 0 ? 'Camelias' : 'Rivals'} · ${snap && snap.half === 2 ? '2nd' : '1st'} half`);
+          Render3D.shake(0.6);
+          Render3D.cheer(ev.team);
+          Sfx.roar(true);
+          // The captain leads the party with their signature celebration
+          const cap = roster.find(p => p.captain && p.team === ev.team);
+          const sig = cap && Humans.SIGNATURES[cap.charId];
+          if (sig) UI.feed(`🎖️ Captain <b>${cap.nick || cap.name}</b>: ${sig[0]}`, ev.team === 0 ? '' : 'away');
+          break;
+        }
+        case 'coin': {
+          const mine = ev.team === roster[localId].team;
+          UI.showBanner(`${TEAM_WORD[ev.team].toUpperCase()} KICK OFF`, 1500, mine);
+          UI.feed(`🪙 Coin toss: <b>${TEAM_WORD[ev.team]}</b> win it and kick off`, ev.team === 0 ? '' : 'away');
+          Sfx.click();
+          break;
+        }
+        case 'save': UI.feed(`🧤 ${ev.caught ? 'Caught' : 'Saved'} by <b>${nameOf(ev.id)}</b>`, kind(ev.id)); Sfx.save(); break;
+        case 'foul': UI.feed(`🟨 Foul by <b>${nameOf(ev.by)}</b> on ${nameOf(ev.on)}`, 'gold'); UI.showBanner('FREE KICK', 1100); Sfx.whistle(1); break;
+        case 'tackle': if (ev.ok && (ev.id === localId || ev.on === localId)) UI.feed(`<b>${nameOf(ev.id)}</b> wins the ball`, kind(ev.id)); break;
+        case 'post': UI.feed('🥅 Off the woodwork!', 'gold'); Render3D.shake(0.3); Sfx.post(); Sfx.groan(); break;
+        case 'kick': Sfx.kick(ev.power); break;
+        case 'pass': Sfx.pass(); break;
+        case 'header': Sfx.pass(); break;
+        case 'block': Sfx.save(); break;
+        case 'bounce': Sfx.bounce(ev.v); break;
+        case 'slide': Sfx.slide(); break;
+        case 'ability': {
+          const ult = ev.kind === 'ultimate';
+          UI.feed(`${ult ? '🌟' : '⚡'} <b>${nameOf(ev.id)}</b> · ${ev.name}`, ult ? 'gold' : kind(ev.id));
+          if (ev.id === localId) UI.showBanner(ev.name.toUpperCase(), 1300, ult);
+          Sfx.power(ev.kind);
+          break;
+        }
+        case 'abilityFail':
+          if (ev.id === localId) { UI.feed(`⛔ ${ev.reason}`, 'gold'); Sfx.denied(); }
+          break;
+        case 'note': UI.feed(ev.text, ev.team === 0 ? '' : 'away'); break;
+        case 'return': if (ev.id === localId) UI.showBanner('BACK ON THE PITCH', 1200); break;
+        case 'kickoff':
+          UI.showBanner('KICK-OFF!');
+          Input.centerCamera();
+          Sfx.whistle(1);
+          break;
+        case 'out': {
+          if (performance.now() < noGoalUntil) break;   // "NO GOAL" is still showing
+          const label = OUT_LABEL[ev.kind] || 'OUT';
+          const mine = ev.team === roster[localId].team;
+          UI.showBanner(label, 900, mine);
+          Sfx.whistle(1);
+          break;
+        }
+        case 'nogoal':
+          noGoalUntil = performance.now() + 1300;
+          UI.showBanner('NO GOAL', 1300);
+          UI.feed(`🚫 No goal · ${ev.team === null || ev.team === undefined ? 'nobody had the ball' : TEAM_WORD[ev.team] + ' did not go back past the line'}`, 'gold');
+          Sfx.whistle(2);
+          break;
+        case 'cleared':
+          // Only when the ball was won in front of the line (behind it you can score straight away)
+          if (ev.ahead && ev.team === roster[localId].team) UI.feed('✓ Back past the line, now you can score!', kind(ev.id));
+          break;
+        case 'halftime': UI.showBanner('HALF TIME', 2600); Sfx.whistle(2); break;
+        case 'secondHalf': UI.showBanner('2ND HALF'); Input.centerCamera(); Sfx.whistle(1); break;
+        case 'fulltime': {
+          UI.showBanner('FULL TIME', 1800);
+          Sfx.whistle(3);
+          Sfx.roar(false);
+          const s = session;
+          // Somebody won: watch their captain lift the cup first
+          const w = ev.score[0] > ev.score[1] ? 0 : ev.score[1] > ev.score[0] ? 1 : -1;
+          if (w >= 0) {
+            setTimeout(() => {
+              if (s !== session) return;
+              UI.showBanner(`${TEAM_WORD[w].toUpperCase()} WIN!`, 2600, w === roster[localId].team);
+              Render3D.cheer(w);
+              Sfx.roar(true);
+            }, 2600);
+          }
+          setTimeout(() => {
+            if (s !== session) return;   // the player already left this match
+            running = false;
+            Input.releaseLock();
+            UI.showResult(ev.score, scorers, roster[localId].team);
+          }, w >= 0 ? MATCH.ceremony * 1000 : 2200);
+          break;
+        }
       }
     }
-  };
-  zone.addEventListener('touchend',    resetJoystick);
-  zone.addEventListener('touchcancel', resetJoystick);
-
-  // Kick – held down
-  btnKick.addEventListener('touchstart', e => {
-    e.preventDefault();
-    touchState.kick = true;
-    btnKick.classList.add('pressing');
-  }, { passive: false });
-  const stopKick = () => { touchState.kick = false; btnKick.classList.remove('pressing'); };
-  btnKick.addEventListener('touchend',    stopKick);
-  btnKick.addEventListener('touchcancel', stopKick);
-
-  // Special – one-shot on press
-  btnSpecial.addEventListener('touchstart', e => {
-    e.preventDefault();
-    touchState.specialFired = true;
-  }, { passive: false });
-
-  // Ultimate – one-shot on press
-  btnUltimate.addEventListener('touchstart', e => {
-    e.preventDefault();
-    touchState.ultimateFired = true;
-  }, { passive: false });
-
-  // Pass – one-shot on press
-  if (btnPass) {
-    btnPass.addEventListener('touchstart', e => {
-      e.preventDefault();
-      touchState.passFired = true;
-      btnPass.classList.add('pressing');
-    }, { passive: false });
-    const stopPass = () => btnPass.classList.remove('pressing');
-    btnPass.addEventListener('touchend',    stopPass);
-    btnPass.addEventListener('touchcancel', stopPass);
   }
 
-  // Power kick – one-shot on press
-  if (btnPowerKick) {
-    btnPowerKick.addEventListener('touchstart', e => {
-      e.preventDefault();
-      touchState.powerKickFired = true;
-      btnPowerKick.classList.add('pressing');
-    }, { passive: false });
-    const stopPowerKick = () => btnPowerKick.classList.remove('pressing');
-    btnPowerKick.addEventListener('touchend',    stopPowerKick);
-    btnPowerKick.addEventListener('touchcancel', stopPowerKick);
-  }
+  // ── BOOT ──────────────────────────────────────────────────
+  function boot() {
+    if (Input.isTouchDevice()) document.body.classList.add('touch');
 
-  // Mobile pause button
-  btnPause.addEventListener('touchstart', e => {
-    e.preventDefault();
-    if (appState === 'game') pauseGame();
-    else if (appState === 'pause') resumeGame();
-  }, { passive: false });
-}
-
-function moveKnob(clientX, clientY, knob) {
-  const base = document.getElementById('joystick-base');
-  const rect = base.getBoundingClientRect();
-  const cx = rect.left + rect.width  / 2;
-  const cy = rect.top  + rect.height / 2;
-
-  let dx = clientX - cx;
-  let dy = clientY - cy;
-  const dist   = Math.sqrt(dx * dx + dy * dy);
-  const maxDist = rect.width * 0.38;
-
-  if (dist > maxDist) {
-    dx = (dx / dist) * maxDist;
-    dy = (dy / dist) * maxDist;
-  }
-
-  knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-
-  const norm = dist > 0 ? Math.min(1, dist / maxDist) : 0;
-  const dead = 0.12;
-  touchState.joystick.dx = norm > dead ? dx / maxDist : 0;
-  touchState.joystick.dy = norm > dead ? dy / maxDist : 0;
-}
-
-// ── CHARACTER SELECT GRID ─────────────────────────────────────
-function buildCharGrid() {
-  const grid = els.charGrid;
-  grid.innerHTML = '';
-
-  CHARACTERS.forEach(c => {
-    const card = document.createElement('div');
-    card.className = 'char-card' + (c.unlocked ? '' : ' locked');
-    card.dataset.id = c.id;
-
-    const roleInfo = ROLES[c.role];
-
-    // Avatar circle with canvas drawing
-    const avatarCanvas = document.createElement('canvas');
-    avatarCanvas.width  = 70;
-    avatarCanvas.height = 70;
-    avatarCanvas.className = 'char-avatar-canvas';
-    drawCharacterAvatar(avatarCanvas.getContext('2d'), c, 35, 35, 30, c.unlocked);
-
-    const numBadge = document.createElement('div');
-    numBadge.className = 'char-number';
-    numBadge.textContent = c.id;
-
-    const avatarWrap = document.createElement('div');
-    avatarWrap.className = 'char-avatar';
-    avatarWrap.style.width = '70px';
-    avatarWrap.style.height = '70px';
-    avatarWrap.appendChild(avatarCanvas);
-    avatarWrap.appendChild(numBadge);
-
-    const name = document.createElement('div');
-    name.className = 'char-name';
-    name.textContent = c.unlocked ? c.name : (c.name === '???' ? '???' : '???');
-
-    const role = document.createElement('div');
-    role.className = 'char-role-badge';
-    role.textContent = c.unlocked ? roleInfo.abbr : '???';
-    if (c.unlocked) role.style.color = roleInfo.color;
-
-    card.appendChild(avatarWrap);
-    card.appendChild(name);
-    card.appendChild(role);
-
-    if (!c.unlocked) {
-      const lock = document.createElement('div');
-      lock.className = 'lock-overlay';
-      lock.textContent = '🔒';
-      card.appendChild(lock);
-    }
-
-    card.addEventListener('click', () => {
-      if (!c.unlocked) return;
-      selectedCharId = c.id;
-      grid.querySelectorAll('.char-card').forEach(el => el.classList.remove('selected'));
-      card.classList.add('selected');
-      els.btnStart.disabled = false;
-      refreshDetail(c);
+    Input.init($('game-canvas-container'), {
+      // The locker room also uses the mouse and keys (but has no pause menu)
+      isRunning: () => (running && !paused) || Locker.isOpen,
+      onPause: () => { if (!Locker.isOpen) pause(); },
+      onHelp: () => { if (Locker.isOpen) return; pause(); UI.overlay('help-overlay', true); },
+      onView: mode => UI.showBanner(mode === 'first' ? '1ST PERSON' : '3RD PERSON', 700)
     });
 
-    grid.appendChild(card);
-  });
-}
+    // 3D portraits on the cards and a rotating model in the details panel
+    UI.setPortraitProvider(c => Humans.portrait(c));
+    UI.onPreview = (el, c) => Humans.preview(el, c);
+    UI.buildCharGrid(() => { $('btn-start').disabled = false; });
+    Sfx.setEnabled(Input.settings.sound !== false);
+    UI.bindSettings(Input.settings, () => {
+      Input.saveSettings();
+      Render3D.setQuality(Input.settings.hq !== false);
+      Sfx.setEnabled(Input.settings.sound !== false);
+      if (Input.settings.sound !== false) { Sfx.unlock(); if (running) Sfx.startAmbience(); }
+    });
+    // Browsers only allow sound after a click
+    document.addEventListener('pointerdown', () => Sfx.unlock());
+    document.addEventListener('click', e => { if (e.target.closest('.btn, .char-card')) Sfx.click(); });
 
-function refreshDetail(c) {
-  const panel = els.detailPanel;
-  if (!c) {
-    panel.innerHTML = '<div class="detail-empty">Select a character<br>to see details</div>';
-    return;
-  }
-  const role = ROLES[c.role];
-  const ab = c.abilities;
+    const on = (id, fn) => $(id).addEventListener('click', fn);
+    Online.bind();
+    on('btn-play', () => UI.showScreen('select'));
+    on('btn-chars', () => UI.showScreen('select'));
+    on('btn-online', () => Online.open());
+    on('btn-settings', () => UI.overlay('settings-overlay', true));
+    on('btn-back', () => {
+      if (Online.picking) return Online.endPick();
+      UI.clearSelection(); $('btn-start').disabled = true; UI.showScreen('menu');
+    });
+    on('btn-start', () => {
+      if (!UI.selectedCharId) return;
+      if (Online.picking) return Online.endPick(UI.selectedCharId);
+      startOffline(UI.selectedCharId, {
+        halfDuration: +$('opt-half').value, botSkill: +$('opt-diff').value,
+        mode: $('opt-mode').value, pitch: $('opt-venue').value, time: $('opt-time').value
+      });
+    });
+    on('btn-play-again', () => {
+      const wasOnline = mode === 'online';
+      stop();
+      if (wasOnline) Online.backToLobby();
+      else if (lastOpts) startOffline(lastOpts.charId, lastOpts);
+    });
+    on('btn-main-menu', () => { const wasOnline = mode === 'online'; stop(); if (wasOnline) Online.leave(); UI.showScreen('menu'); });
+    on('btn-resume', resume);
+    on('btn-pause-settings', () => UI.overlay('settings-overlay', true));
+    on('btn-pause-help', () => UI.overlay('help-overlay', true));
+    on('btn-settings-close', () => UI.overlay('settings-overlay', false));
+    on('btn-help-close', () => UI.overlay('help-overlay', false));
+    on('btn-quit', () => {
+      const wasOnline = mode === 'online';
+      stop();
+      if (wasOnline) { Online.leave(); Online.open(); } else UI.showScreen('menu');
+    });
+    on('lock-msg', () => Input.requestLock());
+    on('btn-locker-ready', () => Locker.ready());
+    $('touch-pause-btn').addEventListener('touchstart', e => { e.preventDefault(); paused ? resume() : pause(); }, { passive: false });
 
-  panel.innerHTML = `
-    <div>
-      <div class="detail-name">${c.name}</div>
-      <div class="detail-role" style="color:${role.color}">${role.label} · #${c.id}</div>
-    </div>
-    <div class="stats-section">
-      <div class="section-title">Stats</div>
-      ${statRow('Speed',   c.stats.speed)}
-      ${statRow('Shoot',   c.stats.shooting)}
-      ${statRow('Defense', c.stats.defense)}
-      ${statRow('Pass',    c.stats.passing)}
-    </div>
-    <div>
-      <div class="section-title">Abilities</div>
-      <div class="ability-card" style="margin-bottom:0.6rem">
-        <div class="ability-type special">Special · [Q/S btn] · charges over time</div>
-        <div class="ability-card-name">${ab.special.name}</div>
-        <div class="ability-card-desc">${ab.special.description}</div>
-      </div>
-      <div class="ability-card">
-        <div class="ability-type ultimate">Ultimate · [E/U btn] · charges by ${role.ultimateTrigger}s</div>
-        <div class="ability-card-name">${ab.ultimate.name}</div>
-        <div class="ability-card-desc">${ab.ultimate.description}</div>
-      </div>
-    </div>
-  `;
-}
-
-function statRow(label, val) {
-  return `
-    <div class="stat-row">
-      <div class="stat-label">${label}</div>
-      <div class="stat-track"><div class="stat-fill" style="width:${val}%"></div></div>
-      <div class="stat-val">${val}</div>
-    </div>`;
-}
-
-// ── DRAW CHARACTER AVATAR ─────────────────────────────────────
-function drawCharacterAvatar(ctx2, c, cx, cy, r, colored) {
-  const skin  = colored ? c.skinColor  : '#3a3a55';
-  const hair  = colored ? c.hairColor  : '#1a1a2e';
-  const shirt = colored ? c.shirtColor : '#222233';
-
-  // Body / shirt
-  ctx2.beginPath();
-  ctx2.arc(cx, cy + r * 0.6, r * 0.85, Math.PI, 0, false);
-  ctx2.fillStyle = shirt;
-  ctx2.fill();
-
-  // Head
-  ctx2.beginPath();
-  ctx2.arc(cx, cy - r * 0.08, r * 0.52, 0, Math.PI * 2);
-  ctx2.fillStyle = skin;
-  ctx2.fill();
-
-  // Hair cap
-  ctx2.beginPath();
-  ctx2.arc(cx, cy - r * 0.08, r * 0.52, Math.PI, 0, false);
-  ctx2.fillStyle = hair;
-  ctx2.fill();
-
-  // Eyes
-  if (colored) {
-    ctx2.beginPath();
-    ctx2.arc(cx - r * 0.16, cy - r * 0.04, r * 0.07, 0, Math.PI * 2);
-    ctx2.arc(cx + r * 0.16, cy - r * 0.04, r * 0.07, 0, Math.PI * 2);
-    ctx2.fillStyle = '#222';
-    ctx2.fill();
+    window.addEventListener('keydown', e => {
+      if (Locker.isOpen && (e.code === 'Enter' || e.code === 'NumpadEnter')) { Locker.ready(); return; }
+      // Offline: Enter skips the captains' kick-off ritual
+      if (mode === 'offline' && match && match.phase === 'ritual' && running && !paused && (e.code === 'Enter' || e.code === 'NumpadEnter')) Engine.skipRitual(match);
+      if (e.code === 'Escape' && paused) {
+        if ($('settings-overlay').classList.contains('show')) UI.overlay('settings-overlay', false);
+        else if ($('help-overlay').classList.contains('show')) UI.overlay('help-overlay', false);
+        else resume();
+      }
+    });
+    window.addEventListener('resize', () => Render3D.resize());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+    UI.showScreen('menu');
   }
 
-  // Outer ring glow
-  ctx2.beginPath();
-  ctx2.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx2.strokeStyle = colored ? '#1a3dc4' : '#1a1a2e';
-  ctx2.lineWidth = 2.5;
-  ctx2.stroke();
-}
-
-// ── START GAME ────────────────────────────────────────────────
-function startGame(charId) {
-  const charData = CHARACTERS.find(c => c.id === charId);
-  if (!charData) return;
-
-  cleanup3D();
-  G = buildGameState(charData);
-
-  // Update HUD labels
-  els.pHudNum.textContent  = '#' + charData.id;
-  els.pHudName.textContent = charData.name;
-  els.pHudRole.textContent = ROLES[charData.role].label;
-  els.specialName.textContent  = charData.abilities.special.name;
-  els.ultimateName.textContent = charData.abilities.ultimate.name;
-  els.ctrlSpecialName.textContent  = charData.abilities.special.name;
-  els.ctrlUltimateName.textContent = charData.abilities.ultimate.name;
-
-  const camIndicator = document.getElementById('cam-view-indicator');
-  if (camIndicator) camIndicator.textContent = '3RD PERSON';
-
-  showScreen('game');
-  // Init 3D after the container is visible so dimensions are correct
-  setTimeout(() => {
-    init3D();
-    resize3D();
-    requestAnimationFrame(gameLoop);
-    showKickoff('KICK-OFF!');
-  }, 50);
-}
-
-function pauseGame() {
-  if (!G) return;
-  G.paused = true;
-  showScreen('pause');
-}
-
-function resumeGame() {
-  if (!G) return;
-  G.paused = false;
-  G.lastTimestamp = null;
-  showScreen('game');
-  requestAnimationFrame(gameLoop);
-}
-
-// ── BUILD INITIAL GAME STATE ──────────────────────────────────
-function buildGameState(charData) {
-  const numPlayers = 10; // 5v5
-  const mapScale = numPlayers / 2 + 1;
-  const fw = FIELD.logicalW * mapScale;
-  const fh = FIELD.logicalH * mapScale;
-  const cx = fw / 2;
-  const cy = fh / 2;
-
-  // Deep-clone abilities so they don't mutate the CHARACTERS array
-  const abilities = {
-    special: { ...charData.abilities.special, charge: 0, active: false, activeTimer: 0, cooldown: 0 },
-    ultimate:{ ...charData.abilities.ultimate, charge: 0, active: false, activeTimer: 0, autosavesLeft: 0 }
-  };
-
-  // Team formations: 1-2-1 (GK, 2 mid, 1 fwd) simplified
-  const homePositions = [
-    { x: cx * 0.22, y: cy },                        // GK (always slot 0)
-    { x: cx * 0.6,  y: cy - fh * 0.22 },            // def-left
-    { x: cx * 0.6,  y: cy + fh * 0.22 },            // def-right
-    { x: cx * 0.9,  y: cy },                        // mid-center
-    { x: cx * 1.15, y: cy }                         // attacker
-  ];
-  const awayPositions = [
-    { x: fw - cx * 0.22, y: cy },
-    { x: fw - cx * 0.6,  y: cy - fh * 0.22 },
-    { x: fw - cx * 0.6,  y: cy + fh * 0.22 },
-    { x: fw - cx * 0.9,  y: cy },
-    { x: fw - cx * 1.15, y: cy }
-  ];
-
-  const homeTeam = homePositions.map((p, i) => {
-    const isPlayer = (charData.id - 1) % 5 === i; // put player character in a slot
-    return {
-      id: i,
-      team: 0,
-      x: p.x, y: p.y,
-      vx: 0, vy: 0,
-      role: i === 0 ? 'GK' : (i < 3 ? 'DEF' : (i < 4 ? 'MID' : 'ATK')),
-      isPlayer,
-      hasBall: false,
-      kickCooldown: 0,
-      tackleCooldown: 0,
-      aiTimer: Math.random() * MATCH.aiTickRate,
-      aiTarget: { x: p.x, y: p.y },
-      speed: (charData.stats.speed / 100) * PHYS.playerSpeed * mapScale * (isPlayer ? 1 : 0.88),
-      abilities: isPlayer ? abilities : null,
-      charData: isPlayer ? charData : null,
-      // GK auto-save state
-      autosaves: 0,
-      // Effect flags
-      speedBoostTimer: 0,
-      ironWallTimer: 0,
-      // Visual
-      flash: 0,
-      name: isPlayer ? charData.name : ['Teammate', 'Sidekick', 'Ally', 'Support'][i % 4]
-    };
-  });
-
-  // Force player into slot 0 if GK, otherwise slot 4 if ATK, etc.
-  // Simple override: always slot based on role
-  const roleSlot = { GK: 0, DEF: 1, MID: 3, ATK: 4 };
-  const pSlot = roleSlot[charData.role] ?? 4;
-  homeTeam.forEach(p => p.isPlayer = false);
-  homeTeam[pSlot].isPlayer = true;
-  homeTeam[pSlot].abilities = abilities;
-  homeTeam[pSlot].charData = charData;
-  homeTeam[pSlot].speed = (charData.stats.speed / 100) * PHYS.playerSpeed * mapScale;
-
-  const awayTeam = awayPositions.map((p, i) => ({
-    id: i + 10,
-    team: 1,
-    x: p.x, y: p.y,
-    vx: 0, vy: 0,
-    role: i === 0 ? 'GK' : (i < 3 ? 'DEF' : (i < 4 ? 'MID' : 'ATK')),
-    isPlayer: false,
-    hasBall: false,
-    kickCooldown: 0,
-    tackleCooldown: 0,
-    aiTimer: Math.random() * MATCH.aiTickRate,
-    aiTarget: { x: p.x, y: p.y },
-    speed: PHYS.playerSpeed * mapScale * (0.82 + Math.random() * 0.12),
-    abilities: null,
-    charData: null,
-    speedBoostTimer: 0,
-    ironWallTimer: 0,
-    autosaves: 0,
-    flash: 0,
-    name: ['Rivera', 'Santos', 'Costa', 'Perez', 'Gomez'][i]
-  }));
-
-  const allPlayers = [...homeTeam, ...awayTeam];
+  window.addEventListener('load', boot);
 
   return {
-    paused: false,
-    lastTimestamp: null,
-    half: 1,
-    timeLeft: MATCH.halfDuration,
-    score: [0, 0],
-    allPlayers,
-    homeTeam,
-    awayTeam,
-    playerObj: homeTeam[pSlot],
-    ball: { x: cx, y: cy, vx: 0, vy: 0 },
-    homeStart: { x: cx * 0.22, y: cy },
-    awayStart: { x: fw - cx * 0.22, y: cy },
-    fieldW: fw,
-    fieldH: fh,
-    mapScale,
-    possession: null,    // player with ball
-    kickoffTimer: 0,     // freeze timer after goal/half
-    goalFlashTimer: 0,
-    goalTeam: -1,
-    matchOver: false,
-    kickoffActive: false,
-    visPhase: 0          // alternating field stripe phase
+    startOffline, startOnline, startLocker, stop, pause, resume,
+    get isOnline() { return active && mode === 'online'; },
+    get match() { return match; },
+    get info() { return info; },
+    get localId() { return localId; },
+    get snap() { return snap; }
   };
-}
-
-// ── GAME LOOP ─────────────────────────────────────────────────
-function gameLoop(ts) {
-  if (appState !== 'game' || !G) return;
-  if (G.paused) return;
-
-  if (!G.lastTimestamp) G.lastTimestamp = ts;
-  let dt = Math.min((ts - G.lastTimestamp) / 1000, 0.05);
-  G.lastTimestamp = ts;
-
-  update(dt);
-  updateScene3D(G, dt);
-  render3D();
-
-  requestAnimationFrame(gameLoop);
-}
-
-// ── UPDATE ────────────────────────────────────────────────────
-function update(dt) {
-  if (G.kickoffTimer > 0) {
-    G.kickoffTimer -= dt;
-    if (G.kickoffTimer <= 0) G.kickoffActive = false;
-    return;
-  }
-
-  updateTimer(dt);
-  updatePlayerInput(dt);
-  updateAI(dt);
-  updatePhysics(dt);
-  updateAbilities(dt);
-  checkGoals();
-  updateHUD();
-}
-
-function updateTimer(dt) {
-  G.timeLeft -= dt;
-  if (G.timeLeft <= 0) {
-    if (G.half === 1) {
-      G.half = 2;
-      G.timeLeft = MATCH.halfDuration;
-      resetPositions();
-      showKickoff('2ND HALF');
-      G.kickoffTimer = 3;
-    } else {
-      G.matchOver = true;
-      endMatch();
-    }
-  }
-}
-
-// ── PLAYER INPUT ──────────────────────────────────────────────
-function updatePlayerInput(dt) {
-  const p = G.playerObj;
-  if (!p) return;
-
-  // Camera-relative input axes: fwd (+1 = forward/W, -1 = back/S)
-  //                              rgt (+1 = right/D,  -1 = left/A)
-  let fwd = 0, rgt = 0;
-  if (keys['KeyW'] || keys['ArrowUp'])    fwd += 1;
-  if (keys['KeyS'] || keys['ArrowDown'])  fwd -= 1;
-  if (keys['KeyD'] || keys['ArrowRight']) rgt += 1;
-  if (keys['KeyA'] || keys['ArrowLeft'])  rgt -= 1;
-
-  // Touch joystick: dx = screen-right (→ rgt), dy = screen-down (→ -fwd)
-  if (touchState.joystick.active) {
-    rgt += touchState.joystick.dx;
-    fwd -= touchState.joystick.dy;
-  }
-
-  // Rotate camera-relative input into game-world space using player facing angle.
-  // Forward game direction: (sin θ, cos θ);  Right game direction: (cos θ, -sin θ)
-  const θ = typeof _playerFacingAngle !== 'undefined' ? _playerFacingAngle : 0;
-  let dx = fwd * Math.sin(θ) - rgt * Math.cos(θ);
-  let dy = fwd * Math.cos(θ) + rgt * Math.sin(θ);
-
-  let spd = p.speed;
-  if (p.abilities?.special.active && p.abilities.special.effect === 'atk_sprint') spd *= 2;
-  if (p.speedBoostTimer > 0) spd *= 1.6;
-
-  if (dx !== 0 || dy !== 0) {
-    const len = Math.sqrt(dx * dx + dy * dy);
-    p.x += (dx / len) * spd * dt;
-    p.y += (dy / len) * spd * dt;
-  }
-
-  // Kick (SPACE or touch)
-  if ((keys['Space'] || keys['KeyK'] || touchState.kick) && p.kickCooldown <= 0) {
-    const ball = G.ball;
-    const dist = Math.hypot(ball.x - p.x, ball.y - p.y);
-    if (dist < PHYS.kickRange * G.mapScale + PHYS.ballRadius + PHYS.playerRadius) {
-      kick(p, ball, dx, dy);
-      p.kickCooldown = PHYS.kickCooldown;
-    }
-  }
-  if (p.kickCooldown > 0) p.kickCooldown -= dt;
-  if (p.tackleCooldown > 0) p.tackleCooldown -= dt;
-
-  // Pass (left click / touch PASS button) – pass to teammate, or tackle if no ball nearby
-  if (touchState.passFired) {
-    touchState.passFired = false;
-    pass(p, dx, dy);
-  }
-
-  // Power kick (right click / touch PWR button) – kick hard, or tackle if no ball nearby
-  if (touchState.powerKickFired) {
-    touchState.powerKickFired = false;
-    powerKick(p, dx, dy);
-  }
-
-  // Special ability [Q] or touch
-  const wantsSpecial = keys['KeyQ'] || touchState.specialFired;
-  if (wantsSpecial && !keys['_q_held']) {
-    keys['_q_held'] = true;
-    touchState.specialFired = false;
-    activateSpecial(p);
-  }
-  if (!keys['KeyQ']) keys['_q_held'] = false;
-
-  // Ultimate ability [E] or touch
-  const wantsUltimate = keys['KeyE'] || touchState.ultimateFired;
-  if (wantsUltimate && !keys['_e_held']) {
-    keys['_e_held'] = true;
-    touchState.ultimateFired = false;
-    activateUltimate(p);
-  }
-  if (!keys['KeyE']) keys['_e_held'] = false;
-
-  clampToField(p);
-}
-
-function kick(player, ball, inputDx, inputDy) {
-  let tx = ball.x, ty = ball.y;
-
-  // Direction: if player was moving, kick that way; else kick away from player
-  let dx = inputDx, dy = inputDy;
-  if (dx === 0 && dy === 0) {
-    dx = ball.x - player.x;
-    dy = ball.y - player.y;
-  }
-  const len = Math.sqrt(dx * dx + dy * dy) || 1;
-  dx /= len; dy /= len;
-
-  let force = PHYS.kickForce * G.mapScale;
-  // Power shot: double force, sets flag
-  if (player.abilities?.ultimate.active && player.abilities.ultimate.effect === 'atk_power_shot') {
-    force *= 2.2;
-    player.abilities.ultimate.powerShot = true;
-    player.abilities.ultimate.active = false;
-    player.abilities.ultimate.charge = 0;
-  }
-
-  ball.vx = dx * force;
-  ball.vy = dy * force;
-
-  // Track possession change
-  G.possession = player;
-
-  // Check if dribble past enemy (ATK/MID ultimate trigger)
-  if (player.isPlayer) {
-    checkDribblePast(player);
-  }
-}
-
-function hasBallInRange(player) {
-  const ball = G.ball;
-  const dist = Math.hypot(ball.x - player.x, ball.y - player.y);
-  return dist < PHYS.kickRange * G.mapScale + PHYS.ballRadius + PHYS.playerRadius;
-}
-
-function pass(player, inputDx, inputDy) {
-  if (player.kickCooldown > 0) return;
-  if (!hasBallInRange(player)) {
-    tackle(player);
-    return;
-  }
-  const teammates = G.allPlayers.filter(p => p.team === player.team && p !== player);
-  if (teammates.length === 0) {
-    kick(player, G.ball, inputDx, inputDy);
-    return;
-  }
-  // Pick nearest teammate ahead toward enemy goal
-  const enemyGoalX = player.team === 0 ? G.fieldW : 0;
-  let best = teammates[0];
-  let bestScore = Infinity;
-  teammates.forEach(t => {
-    const dist = Math.hypot(t.x - player.x, t.y - player.y);
-    const goalDist = Math.abs(t.x - enemyGoalX);
-    const score = goalDist * 0.6 + dist * 0.4;
-    if (score < bestScore) { bestScore = score; best = t; }
-  });
-  const ball = G.ball;
-  const dx = best.x - ball.x;
-  const dy = best.y - ball.y;
-  const len = Math.sqrt(dx * dx + dy * dy) || 1;
-  ball.vx = (dx / len) * PHYS.kickForce * G.mapScale * 0.9;
-  ball.vy = (dy / len) * PHYS.kickForce * G.mapScale * 0.9;
-  G.possession = player;
-  player.kickCooldown = PHYS.kickCooldown;
-  player.flash = 0.35;
-  if (player.isPlayer) checkDribblePast(player);
-}
-
-function powerKick(player, inputDx, inputDy) {
-  if (player.kickCooldown > 0) return;
-  if (!hasBallInRange(player)) {
-    tackle(player);
-    return;
-  }
-  const ball = G.ball;
-  let dx = inputDx, dy = inputDy;
-  if (dx === 0 && dy === 0) {
-    // Kick toward enemy goal
-    const enemyGoalX = player.team === 0 ? G.fieldW : 0;
-    dx = enemyGoalX - ball.x;
-    dy = G.fieldH / 2 - ball.y;
-  }
-  const len = Math.sqrt(dx * dx + dy * dy) || 1;
-
-  // Apply power shot bonus if ultimate active
-  let forceMult = 2.2;
-  if (player.abilities?.ultimate.active && player.abilities.ultimate.effect === 'atk_power_shot') {
-    forceMult = 2.8;
-    player.abilities.ultimate.powerShot = true;
-    player.abilities.ultimate.active = false;
-    player.abilities.ultimate.charge = 0;
-  }
-
-  ball.vx = (dx / len) * PHYS.kickForce * G.mapScale * forceMult;
-  ball.vy = (dy / len) * PHYS.kickForce * G.mapScale * forceMult;
-  G.possession = player;
-  player.kickCooldown = PHYS.kickCooldown * 1.5;
-  player.flash = 0.55;
-  if (player.isPlayer) checkDribblePast(player);
-}
-
-function tackle(player) {
-  if (player.tackleCooldown > 0) return;
-
-  const ball = G.ball;
-  const enemies = G.allPlayers.filter(p => p.team !== player.team);
-  if (enemies.length === 0) return;
-
-  // Prefer enemy who has ball possession; otherwise nearest
-  let target = enemies[0];
-  let bestScore = Infinity;
-  enemies.forEach(e => {
-    const dist = Math.hypot(e.x - player.x, e.y - player.y);
-    const score = G.possession === e ? dist * 0.35 : dist;
-    if (score < bestScore) { bestScore = score; target = e; }
-  });
-
-  // Dash toward target
-  const dx = target.x - player.x;
-  const dy = target.y - player.y;
-  const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-  const dashDist = 88 * G.mapScale;
-  player.x += (dx / dist) * Math.min(dashDist, dist);
-  player.y += (dy / dist) * Math.min(dashDist, dist);
-  clampToField(player);
-
-  // Check if ball is now in reach
-  const ballDist = Math.hypot(ball.x - player.x, ball.y - player.y);
-  if (ballDist < PHYS.tackleRange * G.mapScale) {
-    // Steal: poke the ball forward in the tackle direction
-    const nx = ball.x - player.x || 1;
-    const ny = ball.y - player.y;
-    const nlen = Math.sqrt(nx * nx + ny * ny) || 1;
-    ball.vx = (nx / nlen) * PHYS.kickForce * G.mapScale * 0.75;
-    ball.vy = (ny / nlen) * PHYS.kickForce * G.mapScale * 0.75;
-    G.possession = player;
-    player.flash = 0.6;
-
-    // Charge DEF ultimate on successful tackle
-    if (player.charData?.role === 'DEF' && player.abilities) {
-      const ab = player.abilities.ultimate;
-      ab.charge = Math.min(ab.maxCharge, ab.charge + (ab.chargePerTrigger ?? 34));
-    }
-  } else {
-    player.flash = 0.15;
-  }
-
-  player.tackleCooldown = PHYS.tackleCooldown;
-}
-
-function checkDribblePast(player) {
-  const enemies = G.allPlayers.filter(p => p.team !== player.team);
-  const role = player.charData?.role;
-  if (role !== 'ATK' && role !== 'MID') return;
-
-  let pastEnemy = false;
-  enemies.forEach(e => {
-    const d = Math.hypot(player.x - e.x, player.y - e.y);
-    if (d < PHYS.playerRadius * 3.5) pastEnemy = true;
-  });
-  if (pastEnemy) {
-    const ab = player.abilities.ultimate;
-    if (ab.charge < ab.maxCharge) {
-      ab.charge = Math.min(ab.maxCharge, ab.charge + (ab.chargePerTrigger ?? 25));
-      player.flash = 0.3;
-    }
-  }
-}
-
-// ── AI ────────────────────────────────────────────────────────
-function updateAI(dt) {
-  G.allPlayers.forEach(p => {
-    if (p.isPlayer) return;
-    p.aiTimer -= dt;
-    if (p.aiTimer > 0) return;
-    p.aiTimer = MATCH.aiTickRate + Math.random() * 0.04;
-
-    calcAITarget(p);
-  });
-
-  G.allPlayers.forEach(p => {
-    if (p.isPlayer) return;
-    moveTowardTarget(p, dt);
-    tryAIKick(p);
-    if (p.kickCooldown > 0) p.kickCooldown -= dt;
-    clampToField(p);
-  });
-}
-
-function calcAITarget(p) {
-  const ball = G.ball;
-  const fw = G.fieldW;
-  const fh = G.fieldH;
-  const cx = fw / 2;
-  const cy = fh / 2;
-
-  const ownGoalX  = p.team === 0 ? 0       : fw;
-  const enemyGoalX = p.team === 0 ? fw      : 0;
-
-  const ballDist = Math.hypot(ball.x - p.x, ball.y - p.y);
-  const ballIsOnMySide = p.team === 0 ? ball.x < cx : ball.x > cx;
-
-  switch (p.role) {
-    case 'GK': {
-      // Stay near own goal, track ball height
-      const goalX = ownGoalX === 0 ? FIELD.goalDepth * G.mapScale * 2 : fw - FIELD.goalDepth * G.mapScale * 2;
-      const clampedY = Math.max(cy - FIELD.goalW * G.mapScale * 0.55, Math.min(cy + FIELD.goalW * G.mapScale * 0.55, ball.y));
-      p.aiTarget = { x: goalX, y: clampedY };
-      // Rush ball if it's very close to goal
-      if (Math.abs(ball.x - ownGoalX) < fw * 0.2 && ballDist < fw * 0.25)
-        p.aiTarget = { x: ball.x, y: ball.y };
-      break;
-    }
-    case 'DEF': {
-      if (ballIsOnMySide || Math.abs(ball.x - ownGoalX) < fw * 0.45) {
-        // Chase ball
-        p.aiTarget = { x: ball.x, y: ball.y };
-      } else {
-        // Hold mid-defensive position
-        const defX = p.team === 0 ? cx * 0.55 : fw - cx * 0.55;
-        p.aiTarget = { x: defX, y: ball.y * 0.6 + cy * 0.4 };
-      }
-      break;
-    }
-    case 'MID': {
-      const midX = p.team === 0 ? cx * 0.9 : fw - cx * 0.9;
-      if (ballDist < 200 * G.mapScale) {
-        p.aiTarget = { x: ball.x, y: ball.y };
-      } else {
-        p.aiTarget = { x: midX, y: ball.y * 0.7 + cy * 0.3 };
-      }
-      break;
-    }
-    case 'ATK': {
-      // Always press toward ball / goal
-      if (ballDist < 300 * G.mapScale) {
-        p.aiTarget = { x: ball.x, y: ball.y };
-      } else {
-        const atkX = p.team === 0 ? cx * 1.2 : fw - cx * 1.2;
-        p.aiTarget = { x: atkX, y: cy + (Math.random() - 0.5) * fh * 0.3 };
-      }
-      break;
-    }
-  }
-}
-
-function moveTowardTarget(p, dt) {
-  const dx = p.aiTarget.x - p.x;
-  const dy = p.aiTarget.y - p.y;
-  const dist = Math.sqrt(dx * dx + dy * dy);
-  if (dist < 2) return;
-  let spd = p.speed;
-  if (p.speedBoostTimer > 0) spd *= 1.5;
-  const step = Math.min(spd * dt, dist);
-  p.x += (dx / dist) * step;
-  p.y += (dy / dist) * step;
-}
-
-function tryAIKick(p) {
-  if (p.kickCooldown > 0) return;
-  const ball = G.ball;
-  const dist = Math.hypot(ball.x - p.x, ball.y - p.y);
-  if (dist > PHYS.kickRange * G.mapScale + PHYS.ballRadius + PHYS.playerRadius) return;
-
-  const fw = G.fieldW;
-  const fh = G.fieldH;
-  const enemyGoalX = p.team === 0 ? fw : 0;
-  const enemyGoalY = fh / 2;
-
-  // Kick toward enemy goal with slight randomness
-  const jitter = 80 * G.mapScale;
-  let dx = enemyGoalX - ball.x + (Math.random() - 0.5) * jitter;
-  let dy = enemyGoalY - ball.y + (Math.random() - 0.5) * jitter;
-  const len = Math.sqrt(dx * dx + dy * dy);
-  const scaledForce = PHYS.kickForce * G.mapScale;
-  ball.vx = (dx / len) * scaledForce * (0.7 + Math.random() * 0.4);
-  ball.vy = (dy / len) * scaledForce * (0.7 + Math.random() * 0.4);
-
-  G.possession = p;
-  p.kickCooldown = PHYS.kickCooldown * (0.8 + Math.random() * 0.4);
-
-  // DEF ultimate trigger: tackle (ball taken from enemy)
-  if (p.role === 'GK') {
-    // GK "save" — ultimate handled in checkGoals
-  }
-}
-
-// ── PHYSICS ───────────────────────────────────────────────────
-function updatePhysics(dt) {
-  const ball = G.ball;
-  const fw = G.fieldW;
-  const fh = G.fieldH;
-  const gy  = fh / 2;
-
-  // Apply friction
-  ball.vx *= Math.pow(PHYS.friction, dt * 60);
-  ball.vy *= Math.pow(PHYS.friction, dt * 60);
-
-  // Speed cap
-  const spd = Math.hypot(ball.vx, ball.vy);
-  const maxSpd = PHYS.maxBallSpeed * G.mapScale;
-  if (spd > maxSpd) {
-    ball.vx = (ball.vx / spd) * maxSpd;
-    ball.vy = (ball.vy / spd) * maxSpd;
-  }
-
-  ball.x += ball.vx * dt;
-  ball.y += ball.vy * dt;
-
-  // Wall bounce (top/bottom)
-  if (ball.y - PHYS.ballRadius < 0) {
-    ball.y = PHYS.ballRadius;
-    ball.vy = Math.abs(ball.vy) * 0.7;
-  }
-  if (ball.y + PHYS.ballRadius > fh) {
-    ball.y = fh - PHYS.ballRadius;
-    ball.vy = -Math.abs(ball.vy) * 0.7;
-  }
-
-  // Goal areas: allow ball through the goal mouth (handled in checkGoals)
-  // Left/right walls outside goal
-  const goalTop    = gy - FIELD.goalW * G.mapScale / 2;
-  const goalBottom = gy + FIELD.goalW * G.mapScale / 2;
-  if (ball.x - PHYS.ballRadius < 0 && (ball.y < goalTop || ball.y > goalBottom)) {
-    ball.x = PHYS.ballRadius;
-    ball.vx = Math.abs(ball.vx) * 0.7;
-  }
-  if (ball.x + PHYS.ballRadius > fw && (ball.y < goalTop || ball.y > goalBottom)) {
-    ball.x = fw - PHYS.ballRadius;
-    ball.vx = -Math.abs(ball.vx) * 0.7;
-  }
-
-  // Player-ball collisions
-  G.allPlayers.forEach(p => {
-    const dx = ball.x - p.x;
-    const dy = ball.y - p.y;
-    const minDist = PHYS.playerRadius + PHYS.ballRadius;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist < minDist && dist > 0) {
-      // Push ball out
-      const nx = dx / dist;
-      const ny = dy / dist;
-      ball.x = p.x + nx * minDist;
-      ball.y = p.y + ny * minDist;
-
-      // Reflect velocity
-      const dot = ball.vx * nx + ball.vy * ny;
-      if (dot < 0) {
-        ball.vx -= 2 * dot * nx;
-        ball.vy -= 2 * dot * ny;
-        ball.vx *= 0.6;
-        ball.vy *= 0.6;
-      }
-
-      // DEF steal trigger: if player touches ball while enemy had possession
-      if (p.isPlayer && G.possession && G.possession.team !== p.team) {
-        const pData = p.charData;
-        if (pData?.role === 'DEF') {
-          const ab = p.abilities.ultimate;
-          ab.charge = Math.min(ab.maxCharge, ab.charge + (ab.chargePerTrigger ?? 34));
-          p.flash = 0.4;
-        }
-        G.possession = p;
-      }
-    }
-  });
-
-  // Player-player collisions — run multiple iterations to fully separate clusters
-  for (let iter = 0; iter < 4; iter++) {
-    for (let i = 0; i < G.allPlayers.length; i++) {
-      for (let j = i + 1; j < G.allPlayers.length; j++) {
-        const a = G.allPlayers[i];
-        const b = G.allPlayers[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        const minD = PHYS.playerRadius * 2;
-        if (dist < minD && dist > 0) {
-          const push = (minD - dist) / 2;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          if (!(a.ironWallTimer > 0)) { a.x -= nx * push; a.y -= ny * push; }
-          if (!(b.ironWallTimer > 0)) { b.x += nx * push; b.y += ny * push; }
-
-          // Only check iron wall effects on first iteration to avoid duplicate triggers
-          if (iter === 0) {
-            if (a.ironWallTimer > 0 && b.team !== a.team) {
-              if (G.possession === b) { G.possession = null; ball.vx += nx * 200; ball.vy += ny * 200; }
-            }
-            if (b.ironWallTimer > 0 && a.team !== b.team) {
-              if (G.possession === a) { G.possession = null; ball.vx -= nx * 200; ball.vy -= ny * 200; }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Clamp all
-  G.allPlayers.forEach(p => clampToField(p));
-
-  // Slide tackle effect (player ability)
-  const pp = G.playerObj;
-  if (pp?.abilities?.special.active && pp.abilities.special.effect === 'def_slide') {
-    G.allPlayers.forEach(enemy => {
-      if (enemy.team === pp.team) return;
-      const d = Math.hypot(enemy.x - pp.x, enemy.y - pp.y);
-      if (d < PHYS.playerRadius * 3) {
-        // Steal ball
-        if (G.possession === enemy) {
-          G.possession = pp;
-          const dx2 = pp.x - enemy.x, dy2 = pp.y - enemy.y;
-          const len = Math.sqrt(dx2*dx2 + dy2*dy2) || 1;
-          ball.vx = (dx2/len) * 200;
-          ball.vy = (dy2/len) * 200;
-        }
-      }
-    });
-  }
-
-  // Flash decay
-  G.allPlayers.forEach(p => { if (p.flash > 0) p.flash -= dt * 2; });
-}
-
-function clampToField(p) {
-  const margin = PHYS.playerRadius;
-  p.x = Math.max(margin, Math.min(G.fieldW - margin, p.x));
-  p.y = Math.max(margin, Math.min(G.fieldH - margin, p.y));
-}
-
-// ── CHECK GOALS ───────────────────────────────────────────────
-function checkGoals() {
-  const ball = G.ball;
-  const fw = G.fieldW;
-  const fh = G.fieldH;
-  const gy = fh / 2;
-  const goalHalf = FIELD.goalW * G.mapScale / 2;
-
-  // GK autosave (ultimate effect)
-  const gk = G.allPlayers.find(p => p.isPlayer && p.charData?.role === 'GK');
-  if (gk && gk.abilities?.ultimate.active) {
-    const d = Math.hypot(ball.x - gk.x, ball.y - gk.y);
-    if (d < PHYS.saveRange * G.mapScale * 2) {
-      // Deflect ball
-      const nx = (ball.x - gk.x) || 1;
-      const ny = (ball.y - gk.y) || 0;
-      const len = Math.sqrt(nx*nx + ny*ny);
-      ball.vx = (nx/len) * PHYS.kickForce * G.mapScale * 0.8;
-      ball.vy = (ny/len) * PHYS.kickForce * G.mapScale * 0.8;
-      gk.abilities.ultimate.autosavesLeft--;
-      if (gk.abilities.ultimate.autosavesLeft <= 0) {
-        gk.abilities.ultimate.active = false;
-        gk.abilities.ultimate.charge = 0;
-      }
-    }
-  }
-
-  // Left goal (team 1 scores)
-  if (ball.x - PHYS.ballRadius < -FIELD.goalDepth * G.mapScale && ball.y > gy - goalHalf && ball.y < gy + goalHalf) {
-    // Check power shot bypass
-    const isPowerShot = G.possession?.abilities?.ultimate?.powerShot;
-    // GK save check (non-player GK)
-    const homeGK = G.homeTeam[0];
-    const saveR = PHYS.saveRange * G.mapScale * (homeGK.abilities?.special.active && homeGK.abilities.special.effect === 'gk_save_radius' ? 3 : 1);
-    const distGK = Math.hypot(ball.x - homeGK.x, ball.y - homeGK.y);
-
-    if (!isPowerShot && distGK < saveR && homeGK.role === 'GK') {
-      // AI GK saved
-      ball.vx = Math.abs(ball.vx) * 0.9;
-      ball.x = FIELD.goalDepth * G.mapScale;
-      // GK ultimate charge for player GK
-      if (gk) {
-        gk.abilities.ultimate.charge = Math.min(100, gk.abilities.ultimate.charge + (gk.abilities.ultimate.chargePerTrigger ?? 33));
-      }
-    } else {
-      scoreGoal(1);
-      if (G.possession?.abilities?.ultimate) G.possession.abilities.ultimate.powerShot = false;
-    }
-    return;
-  }
-
-  // Right goal (team 0 scores)
-  if (ball.x + PHYS.ballRadius > fw + FIELD.goalDepth * G.mapScale && ball.y > gy - goalHalf && ball.y < gy + goalHalf) {
-    const isPowerShot = G.possession?.abilities?.ultimate?.powerShot;
-    scoreGoal(0);
-    if (G.possession?.abilities?.ultimate) G.possession.abilities.ultimate.powerShot = false;
-    return;
-  }
-}
-
-function scoreGoal(team) {
-  G.score[team]++;
-  G.goalTeam = team;
-  G.goalFlashTimer = MATCH.goalResetDelay;
-  G.kickoffTimer = MATCH.goalResetDelay;
-
-  // Show flash
-  els.goalFlash.classList.add('show');
-  els.goalFlashText.textContent = 'GOAL!';
-  els.goalFlashText.className = 'goal-flash-text ' + (team === 0 ? 'home' : 'away');
-  const scorer = team === 0 ? G.playerObj?.charData?.name ?? 'Home' : 'Rival';
-  els.goalFlashScorer.textContent = scorer;
-
-  setTimeout(() => {
-    els.goalFlash.classList.remove('show');
-    resetPositions();
-  }, MATCH.goalResetDelay * 1000);
-
-  // Update score
-  els.scoreHome.textContent = G.score[0];
-  els.scoreAway.textContent = G.score[1];
-}
-
-function resetPositions() {
-  const fw = G.fieldW;
-  const fh = G.fieldH;
-  const cx = fw / 2;
-  const cy = fh / 2;
-
-  G.ball.x = cx; G.ball.y = cy;
-  G.ball.vx = 0; G.ball.vy = 0;
-  G.possession = null;
-
-  const homePos = [
-    { x: cx*0.22, y: cy },
-    { x: cx*0.6,  y: cy - fh*0.22 },
-    { x: cx*0.6,  y: cy + fh*0.22 },
-    { x: cx*0.9,  y: cy },
-    { x: cx*1.1,  y: cy }
-  ];
-  const awayPos = [
-    { x: fw-cx*0.22, y: cy },
-    { x: fw-cx*0.6,  y: cy - fh*0.22 },
-    { x: fw-cx*0.6,  y: cy + fh*0.22 },
-    { x: fw-cx*0.9,  y: cy },
-    { x: fw-cx*1.1,  y: cy }
-  ];
-  G.homeTeam.forEach((p, i) => { p.x = homePos[i].x; p.y = homePos[i].y; });
-  G.awayTeam.forEach((p, i) => { p.x = awayPos[i].x; p.y = awayPos[i].y; });
-}
-
-// ── ABILITIES ─────────────────────────────────────────────────
-function updateAbilities(dt) {
-  const p = G.playerObj;
-  if (!p || !p.abilities) return;
-
-  const sp = p.abilities.special;
-  const ul = p.abilities.ultimate;
-
-  // Special: charge over time
-  if (!sp.active && sp.cooldown <= 0) {
-    sp.charge = Math.min(sp.maxCharge, sp.charge + sp.chargeRate * dt);
-  }
-  if (sp.cooldown > 0) sp.cooldown -= dt;
-
-  // Special active timer
-  if (sp.active) {
-    sp.activeTimer -= dt;
-    if (sp.activeTimer <= 0) {
-      sp.active = false;
-      sp.activeTimer = 0;
-      sp.cooldown = sp.cooldownMax ?? 2;
-    }
-  }
-
-  // Ultimate active timer
-  if (ul.active) {
-    ul.activeTimer -= dt;
-    if (ul.activeTimer <= 0 && ul.effect !== 'atk_power_shot' && ul.effect !== 'mid_vision_pass') {
-      ul.active = false;
-      ul.activeTimer = 0;
-      ul.charge = 0;
-    }
-  }
-
-  // Speed boost from MID playmaker
-  if (p.speedBoostTimer > 0) p.speedBoostTimer -= dt;
-
-  // Iron wall timer
-  if (p.ironWallTimer > 0) {
-    p.ironWallTimer -= dt;
-    if (p.ironWallTimer <= 0) {
-      p.ironWallTimer = 0;
-    }
-  }
-
-  // GK enhance save radius on special
-  if (p.charData?.role === 'GK' && sp.active) {
-    // Effect handled in checkGoals / physics
-  }
-}
-
-function activateSpecial(p) {
-  if (!p.abilities) return;
-  const sp = p.abilities.special;
-  if (sp.charge < sp.maxCharge || sp.active || sp.cooldown > 0) return;
-
-  sp.active = true;
-  sp.charge = 0;
-  sp.activeTimer = sp.duration || 3;
-
-  // Instant effects
-  switch (sp.effect) {
-    case 'def_slide':
-      // Brief speed burst toward ball
-      const ball = G.ball;
-      const dx = ball.x - p.x, dy = ball.y - p.y;
-      const len = Math.sqrt(dx*dx + dy*dy) || 1;
-      p.x += (dx/len) * 80 * G.mapScale;
-      p.y += (dy/len) * 80 * G.mapScale;
-      clampToField(p);
-      break;
-    case 'mid_vision_pass':
-      // Handled in kick
-      break;
-  }
-}
-
-function activateUltimate(p) {
-  if (!p.abilities) return;
-  const ul = p.abilities.ultimate;
-  if (ul.charge < ul.maxCharge || ul.active) return;
-
-  ul.active = true;
-  ul.activeTimer = ul.duration || 4;
-
-  switch (ul.effect) {
-    case 'gk_auto_save':
-      ul.autosavesLeft = 2;
-      break;
-    case 'def_iron_wall':
-      p.ironWallTimer = ul.duration || 5;
-      break;
-    case 'mid_playmaker':
-      G.homeTeam.forEach(tm => { if (!tm.isPlayer) tm.speedBoostTimer = ul.duration || 6; });
-      p.speedBoostTimer = ul.duration || 6;
-      break;
-    case 'atk_power_shot':
-      ul.powerShot = false; // set when kicked
-      break;
-    case 'atk_sprint':
-      break; // effect in input
-  }
-}
-
-// ── HUD UPDATE ────────────────────────────────────────────────
-function updateHUD() {
-  // Timer
-  const t = Math.max(0, G.timeLeft);
-  const mins = Math.floor(t / 60);
-  const secs = Math.floor(t % 60);
-  els.timerDisplay.textContent = String(mins).padStart(2,'0') + ':' + String(secs).padStart(2,'0');
-  els.halfLabel.textContent = G.half === 1 ? '1ST HALF' : '2ND HALF';
-
-  // Score
-  els.scoreHome.textContent = G.score[0];
-  els.scoreAway.textContent = G.score[1];
-
-  // Ability bars
-  const p = G.playerObj;
-  if (!p?.abilities) return;
-  const sp = p.abilities.special;
-  const ul = p.abilities.ultimate;
-
-  const spPct = (sp.charge / sp.maxCharge) * 100;
-  const ulPct = (ul.charge / ul.maxCharge) * 100;
-
-  els.specialBar.style.width  = spPct + '%';
-  els.ultimateBar.style.width = ulPct + '%';
-
-  if (spPct >= 100) els.specialBar.classList.add('full');
-  else els.specialBar.classList.remove('full');
-
-  if (ulPct >= 100) els.ultimateBar.classList.add('full');
-  else els.ultimateBar.classList.remove('full');
-
-  // Active indicators
-  if (sp.active) {
-    els.specialActive.textContent = 'ACTIVE!';
-    els.specialActive.classList.add('visible');
-  } else {
-    els.specialActive.classList.remove('visible');
-  }
-  if (ul.active) {
-    els.ultimateActive.textContent = 'ACTIVE!';
-    els.ultimateActive.classList.add('visible');
-  } else {
-    els.ultimateActive.classList.remove('visible');
-  }
-}
-
-// ── MATCH END ─────────────────────────────────────────────────
-function endMatch() {
-  const [home, away] = G.score;
-  let resultText, cls;
-  if (home > away)  { resultText = 'VICTORY!'; cls = 'win'; }
-  else if (home < away) { resultText = 'DEFEAT'; cls = 'lose'; }
-  else              { resultText = 'DRAW'; cls = 'draw'; }
-
-  els.resultText.textContent = resultText;
-  els.resultText.className = 'gameover-result ' + cls;
-  els.finalScore.textContent = home + ' – ' + away;
-
-  setTimeout(() => showScreen('gameover'), 1200);
-}
-
-// ── KICKOFF OVERLAY ───────────────────────────────────────────
-function showKickoff(text) {
-  const el = els.kickoffOverlay;
-  const t  = els.kickoffText;
-  t.textContent = text;
-  el.style.display = 'flex';
-  setTimeout(() => { el.style.display = 'none'; }, 1800);
-}
-
+})();
