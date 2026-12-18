@@ -135,10 +135,15 @@ const Game = (function () {
       paused = false;
       lastTs = null;
       acc = 0;
-      UI.showBanner('KICK-OFF!');
+      const ritual = snap && snap.phase === 'ritual';
+      UI.showBanner(ritual ? 'THE CAPTAINS' : 'KICK-OFF!', ritual ? 1500 : undefined);
       const gm = Maps.MODES[info.mode];
       UI.feed(`📍 <b>${Maps.venueName(info.venue)}</b>${gm ? ' · ' + gm.name : ''}`, 'gold');
       if (info.oneNet) UI.feed('One net: take the ball back past the big area\'s line before you shoot.', 'gold');
+      if (ritual) {
+        const caps = roster.filter(p => p.captain && p.team < 2).map(p => `<b>${p.nick || p.name}</b>`);
+        UI.feed(`🤝 Captains ${caps.join(' and ')} meet in the middle${mode === 'offline' ? ' · Enter skips' : ''}`, 'gold');
+      }
       Sfx.unlock();
       Sfx.startAmbience();
       Sfx.whistle(1);
@@ -276,6 +281,17 @@ const Game = (function () {
           Render3D.shake(0.6);
           Render3D.cheer(ev.team);
           Sfx.roar(true);
+          // The captain leads the party with their signature celebration
+          const cap = roster.find(p => p.captain && p.team === ev.team);
+          const sig = cap && Humans.SIGNATURES[cap.charId];
+          if (sig) UI.feed(`🎖️ Captain <b>${cap.nick || cap.name}</b>: ${sig[0]}`, ev.team === 0 ? '' : 'away');
+          break;
+        }
+        case 'coin': {
+          const mine = ev.team === roster[localId].team;
+          UI.showBanner(`${TEAM_WORD[ev.team].toUpperCase()} KICK OFF`, 1500, mine);
+          UI.feed(`🪙 Coin toss: <b>${TEAM_WORD[ev.team]}</b> win it and kick off`, ev.team === 0 ? '' : 'away');
+          Sfx.click();
           break;
         }
         case 'save': UI.feed(`🧤 ${ev.caught ? 'Caught' : 'Saved'} by <b>${nameOf(ev.id)}</b>`, kind(ev.id)); Sfx.save(); break;
@@ -325,18 +341,29 @@ const Game = (function () {
           break;
         case 'halftime': UI.showBanner('HALF TIME', 2600); Sfx.whistle(2); break;
         case 'secondHalf': UI.showBanner('2ND HALF'); Input.centerCamera(); Sfx.whistle(1); break;
-        case 'fulltime':
+        case 'fulltime': {
           UI.showBanner('FULL TIME', 1800);
           Sfx.whistle(3);
           Sfx.roar(false);
           const s = session;
+          // Somebody won: watch their captain lift the cup first
+          const w = ev.score[0] > ev.score[1] ? 0 : ev.score[1] > ev.score[0] ? 1 : -1;
+          if (w >= 0) {
+            setTimeout(() => {
+              if (s !== session) return;
+              UI.showBanner(`${TEAM_WORD[w].toUpperCase()} WIN!`, 2600, w === roster[localId].team);
+              Render3D.cheer(w);
+              Sfx.roar(true);
+            }, 2600);
+          }
           setTimeout(() => {
             if (s !== session) return;   // the player already left this match
             running = false;
             Input.releaseLock();
             UI.showResult(ev.score, scorers, roster[localId].team);
-          }, 1800);
+          }, w >= 0 ? MATCH.ceremony * 1000 : 2200);
           break;
+        }
       }
     }
   }
@@ -409,6 +436,8 @@ const Game = (function () {
 
     window.addEventListener('keydown', e => {
       if (Locker.isOpen && (e.code === 'Enter' || e.code === 'NumpadEnter')) { Locker.ready(); return; }
+      // Offline: Enter skips the captains' kick-off ritual
+      if (mode === 'offline' && match && match.phase === 'ritual' && running && !paused && (e.code === 'Enter' || e.code === 'NumpadEnter')) Engine.skipRitual(match);
       if (e.code === 'Escape' && paused) {
         if ($('settings-overlay').classList.contains('show')) UI.overlay('settings-overlay', false);
         else if ($('help-overlay').classList.contains('show')) UI.overlay('help-overlay', false);

@@ -14,7 +14,7 @@
 // ============================================================
 const Render3D = (function () {
   'use strict';
-  const { PHYS } = Shared;
+  const { PHYS, MATCH } = Shared;
 
   let scene, camera, renderer, container;
   let ready = false;
@@ -28,6 +28,9 @@ const Render3D = (function () {
   const cam = { mode: 'third', yaw: Math.PI / 2, pitch: -0.32, dist: 5.6, shake: 0 };
   const camPos = new THREE.Vector3(-10, 4, 0);
   const camLook = new THREE.Vector3();
+  // Cinematic camera for the captains' ritual and the trophy lift
+  const cine = { on: false, pos: new THREE.Vector3(), look: new THREE.Vector3(), ftT: 0 };
+  let coin = null;
 
   // Hex colours are sRGB; the renderer works in linear light.
   const lin = hex => new THREE.Color(hex).convertSRGBToLinear();
@@ -61,6 +64,7 @@ const Render3D = (function () {
       camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.15, 1100);
 
       buildBall();
+      buildCoin();
       buildAimHelpers();
       ready = true;
     }
@@ -171,6 +175,17 @@ const Render3D = (function () {
       }
       g.putImageData(img, 0, 0);
     });
+  }
+
+  // The coin for the kick-off toss (gold, a little bigger than real so you can see it)
+  function buildCoin() {
+    coin = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.045, 0.007, 24),
+      new THREE.MeshStandardMaterial({ color: lin('#f2c14e'), metalness: 0.8, roughness: 0.3, emissive: lin('#3a2600'), emissiveIntensity: 0.5 })
+    );
+    coin.castShadow = true;
+    coin.visible = false;
+    scene.add(coin);
   }
 
   function buildBall() {
@@ -333,7 +348,8 @@ const Render3D = (function () {
     if (view.camPitch !== undefined) cam.pitch = view.camPitch;
     if (view.camMode) cam.mode = view.camMode;
     if (view.camDist) cam.dist = view.camDist;
-    updateCamera(me, b, dt, view);
+    updateCoin(snap);
+    if (cam.mode === 'tv' || !cinematic(snap, dt)) updateCamera(me, b, dt, view);
     // The sun's shadow follows the action
     if (venue) venue.update(dt, me && me.sentOff <= 0 ? me : b);
   }
@@ -415,6 +431,73 @@ const Render3D = (function () {
   }
 
   function shake(amount) { cam.shake = Math.max(cam.shake, amount); }
+
+  // ── CAPTAINS: coin toss & cinematic cameras ─────────────
+  function captainsIn(snap) {
+    const out = {};
+    for (const r of roster) if (r.captain && (r.team === 0 || r.team === 1)) out[r.team] = snap.players.find(p => p.id === r.id);
+    return out;
+  }
+
+  // The coin: flicked up by the home captain, spins, lands between the captains.
+  function updateCoin(snap) {
+    if (!coin) return;
+    const R = MATCH.ritual;
+    const c = snap.phase === 'ritual' ? captainsIn(snap) : {};
+    if (!c[0] || !c[1]) { coin.visible = false; return; }
+    const t = R.total - snap.phaseTimer;
+    const t0 = R.toss + 0.25, k = (t - t0) / (R.land - t0);
+    coin.visible = k >= 0;
+    if (k < 0) return;
+    const sx = c[0].x + (c[1].x - c[0].x) * 0.3, sz = c[0].z + 0.18;
+    const ex = (c[0].x + c[1].x) / 2, ez = (c[0].z + c[1].z) / 2 + 0.32;
+    if (k < 1) {
+      coin.position.set(sx + (ex - sx) * k, 1.32 + (0.004 - 1.32) * k + 4 * 2.3 * k * (1 - k), sz + (ez - sz) * k);
+      coin.rotation.set(k * 26, 0, 0.3);
+    } else {
+      coin.position.set(ex, 0.004, ez);
+      coin.rotation.set(0, 0, 0);
+    }
+  }
+
+  // Returns true when it moved the camera (ritual, or the winners' trophy lift).
+  function cinematic(snap, dt) {
+    const caps = captainsIn(snap);
+    let pos = null, look = null;
+    if (snap.phase === 'ritual' && caps[0] && caps[1]) {
+      const R = MATCH.ritual;
+      const t = R.total - snap.phaseTimer;
+      const mx = (caps[0].x + caps[1].x) / 2, mz = (caps[0].z + caps[1].z) / 2;
+      // Wide → close for the handshake → pull back for the coin → slow orbit for the gestures
+      const k1 = Math.min(1, t / R.shake);
+      let dist = 7.5 - 3.6 * k1, h = 2.8 - 1.1 * k1, lookY = 1.2, ang = -0.55 + 0.35 * k1;
+      if (t > R.toss) { const k2 = Math.min(1, (t - R.toss) / 0.6); dist += 1.8 * k2; h += 0.4 * k2; lookY += 0.7 * k2 * (t < R.land ? 1 : Math.max(0, 1 - (t - R.land) * 2)); }
+      if (t > R.sig) { const k3 = Math.min(1, (t - R.sig) / 0.8); dist = 4.8; h = 1.9; lookY = 1.25; ang = -0.2 + 0.18 * (t - R.sig) * k3; }
+      pos = new THREE.Vector3(mx + Math.sin(ang) * dist, h, mz - Math.cos(ang) * dist);
+      look = new THREE.Vector3(mx, lookY, mz);
+    } else if (snap.phase === 'fulltime') {
+      const w = snap.score[0] > snap.score[1] ? 0 : snap.score[1] > snap.score[0] ? 1 : -1;
+      const c = w >= 0 ? caps[w] : null;
+      cine.ftT += dt;
+      if (c && cine.ftT > 0.6) {
+        const lifting = c.anim === 'trophy';
+        const ang = -0.65 + cine.ftT * 0.16;
+        const dist = lifting ? 4.6 : 7;
+        pos = new THREE.Vector3(c.x + Math.sin(ang) * dist, lifting ? 1.9 : 3, c.z - Math.cos(ang) * dist);
+        look = new THREE.Vector3(c.x, lifting ? 1.75 : 1.2, c.z);
+      }
+    }
+    if (snap.phase !== 'fulltime') cine.ftT = 0;
+    if (!pos) { cine.on = false; return false; }
+    if (!cine.on) { cine.pos.copy(camera.position); cine.look.copy(camLook.lengthSq() ? camLook : look); cine.on = true; }
+    const a = 1 - Math.exp(-3 * dt);
+    cine.pos.lerp(pos, a); cine.look.lerp(look, a);
+    if (camera.fov !== 50) { camera.fov = 50; camera.updateProjectionMatrix(); }
+    camera.position.copy(cine.pos);
+    camera.lookAt(cine.look);
+    camPos.copy(cine.pos);
+    return true;
+  }
 
   // Low quality = no shadows and fewer pixels (for slower computers).
   function setQuality(high) {

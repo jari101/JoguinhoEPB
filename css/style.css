@@ -619,6 +619,12 @@ body.online-pick #match-options { display: none; }
 .pc-num { grid-row: 1; font-size: 1.6rem; font-weight: 900; color: var(--gold); line-height: 1; }
 .pc-info { display: flex; flex-direction: column; }
 .pc-name { font-weight: 800; }
+/* The captain's C next to your name (like the armband) */
+.pc-name.captain::after {
+  content: 'C'; display: inline-grid; place-items: center;
+  width: 1.15em; height: 1.15em; margin-left: 0.4em; border-radius: 0.25em;
+  background: #fff; color: #0b1020; font-size: 0.8em; font-weight: 900; vertical-align: 0.08em;
+}
 .pc-role { font-size: 0.65rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--text-dim); }
 .stamina { grid-column: 1 / -1; height: 5px; margin-top: 0.45rem; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
 .stamina-fill { height: 100%; width: 100%; border-radius: 99px; background: var(--green); transition: background 0.3s; }

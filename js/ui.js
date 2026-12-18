@@ -136,7 +136,8 @@ const UI = (function () {
     const c = CHARACTERS.find(x => x.id === info.charId);
     $('p-hud-num').textContent = '#' + c.id;
     $('p-hud-name').textContent = c.name;
-    $('p-hud-role').textContent = ROLES[info.role].label;
+    $('p-hud-role').textContent = ROLES[info.role].label + (info.captain ? ' · Captain' : '');
+    $('p-hud-name').classList.toggle('captain', !!info.captain);
     $('special-name').textContent = c.abilities.special.name;
     $('ultimate-name').textContent = c.abilities.ultimate.name;
     $('feed').innerHTML = '';
@@ -275,11 +276,20 @@ const UI = (function () {
       // Invisible enemies (Fantasma) don't show up on your map
       if (p.fx.includes('ghost') && info.team !== roster[localId].team) return;
       const me = p.id === localId;
+      const r = me ? 5 : info.captain ? 5 : 3.6;
       g.beginPath();
-      g.arc(X(p.x), Y(p.z), me ? 5 : 3.6, 0, Math.PI * 2);
+      g.arc(X(p.x), Y(p.z), r, 0, Math.PI * 2);
       g.fillStyle = me ? '#ffc83d' : info.team === 0 ? '#5b8cff' : info.team === 1 ? '#ff5a4a' : '#b8e23a';
       g.fill();
       if (info.human && !me) { g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke(); }
+      if (info.captain) {
+        // The captain's C
+        g.fillStyle = me ? '#0b1020' : '#ffffff';
+        g.font = '900 8px Inter, Arial, sans-serif';
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText('C', X(p.x), Y(p.z) + 0.5);
+        g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+      }
       if (me) {
         // Camera direction wedge
         g.beginPath();

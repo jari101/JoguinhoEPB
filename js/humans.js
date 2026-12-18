@@ -177,7 +177,7 @@ const Humans = (function () {
   }
 
   // Floating name tag above the head
-  function labelTexture(text, team) {
+  function labelTexture(text, team, captain) {
     const c = document.createElement('canvas');
     c.width = 256; c.height = 64;
     const g = c.getContext('2d');
@@ -187,10 +187,23 @@ const Humans = (function () {
     g.fillRect(14, 20, 6, 24);
     g.font = '800 28px Inter, Arial, sans-serif';
     g.textBaseline = 'middle';
+    let x = 30, room = 210;
+    if (captain) {
+      // The captain's C: white badge, like the armband
+      g.fillStyle = '#ffffff';
+      if (g.roundRect) { g.beginPath(); g.roundRect(28, 17, 30, 30, 7); g.fill(); } else g.fillRect(28, 17, 30, 30);
+      g.fillStyle = '#0b1020';
+      g.font = '900 24px Inter, Arial, sans-serif';
+      g.textAlign = 'center';
+      g.fillText('C', 43, 33);
+      g.textAlign = 'left';
+      g.font = '800 28px Inter, Arial, sans-serif';
+      x = 66; room = 176;
+    }
     g.fillStyle = '#f4f6ff';
     let s = String(text);
-    while (s.length > 3 && g.measureText(s).width > 210) s = s.slice(0, -1);
-    g.fillText(s === String(text) ? s : s + '…', 30, 33);
+    while (s.length > 3 && g.measureText(s).width > room) s = s.slice(0, -1);
+    g.fillText(s === String(text) ? s : s + '…', x, 33);
     const t = new THREE.CanvasTexture(c);
     t.encoding = THREE.sRGBEncoding;
     return t;
@@ -343,6 +356,76 @@ const Humans = (function () {
   }
   const FX_COL = { ult: '#ffc83d', sp: '#4d8bff', taunt: '#ff3b30', lock: '#a259ff' };
 
+  // ── CAPTAINS ──────────────────────────────────────────────
+  // Animations that control the head themselves (no looking at the ball)
+  const NO_LOOK = { dive: 1, slide: 1, shake: 1, toss: 1, coin: 1, sig: 1, trophy: 1, sad: 1 };
+
+  // Every character's signature celebration (a captain does it when the team scores)
+  const SIGNATURES = {
+    1: ['The Wall', 'Arms out wide, then a big clap of the gloves'],
+    2: ['Glove Kiss', 'Kisses the glove, then points both arms at the sky'],
+    3: ['Knee Slide', 'Slides on his knees, arms wide, head back'],
+    4: ['The Archer', 'Draws an invisible bow and lets the arrow fly'],
+    5: ['The Salute', 'Stands tall and salutes the crowd'],
+    6: ['The Conductor', 'Conducts the fans like an orchestra'],
+    7: ['Spin & Point', 'A full spin, then points both arms at the fans'],
+    8: ['Double Flex', 'Shows off both biceps'],
+    9: ['Samba', 'Quick samba feet, swinging hips and rolling arms'],
+    10: ['Shhh', 'Finger on the lips to quiet the away fans'],
+    11: ['The Rocket', 'Crouches down, then blasts off with arms up'],
+    12: ['Crest Thump', 'Thumps the badge twice, then points at the crowd'],
+    13: ['Heart Hands', 'Makes a heart above his head, swaying'],
+    14: ['The Robot', 'Stiff robot moves, one pose after another'],
+    15: ['The Surfer', 'Rides a wave, arms out for balance'],
+    16: ['Lion Roar', 'Crouches with claws out and roars'],
+    17: ['Take a Bow', 'A theatrical bow to the crowd'],
+    18: ['Binoculars', 'Hands round the eyes, scanning the stands'],
+    19: ["Chef's Kiss", 'Kisses the fingertips and throws the kiss out'],
+    20: ['Starfish', 'Jumps into a star shape again and again']
+  };
+
+  // The armband: white with a black C on the outside of the arm
+  let bandTex = null;
+  function getBandTex() {
+    if (bandTex) return bandTex;
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#f7f8fa'; g.fillRect(0, 0, 256, 64);
+    g.fillStyle = '#d9dde4'; g.fillRect(0, 0, 256, 5); g.fillRect(0, 59, 256, 5);
+    g.fillStyle = '#0b1020';
+    g.font = '900 46px Inter, Arial, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('C', 64, 34);          // u = 0.25 → the outer side of the left arm
+    bandTex = new THREE.CanvasTexture(c);
+    bandTex.encoding = THREE.sRGBEncoding;
+    return bandTex;
+  }
+
+  // The trophy: a gold cup with two handles (origin = the bottom of its base)
+  function makeCup() {
+    const gold = new THREE.MeshStandardMaterial({ color: col('#f2c14e'), metalness: 0.75, roughness: 0.28, emissive: col('#4a3000'), emissiveIntensity: 0.35 });
+    const dark = new THREE.MeshStandardMaterial({ color: col('#2a1d0c'), roughness: 0.6 });
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(geo('cupBody', () => new THREE.LatheGeometry([
+      [0, 0], [0.085, 0], [0.085, 0.022], [0.05, 0.03], [0.05, 0.06],
+      [0.03, 0.07], [0.022, 0.14], [0.03, 0.17], [0.07, 0.2], [0.105, 0.26],
+      [0.12, 0.33], [0.118, 0.4], [0.128, 0.41], [0.122, 0.42], [0.1, 0.36], [0, 0.34]
+    ].map(([x, y]) => new THREE.Vector2(x, y)), 20)), gold);
+    body.castShadow = true;
+    g.add(body);
+    const plinth = new THREE.Mesh(geo('cupPlinth', () => { const b = new THREE.CylinderGeometry(0.075, 0.08, 0.035, 16); b.translate(0, -0.0175, 0); return b; }), dark);
+    g.add(plinth);
+    for (const s of [-1, 1]) {
+      const h = new THREE.Mesh(geo('cupHandle', () => new THREE.TorusGeometry(0.06, 0.011, 6, 14, Math.PI * 1.1)), gold);
+      h.position.set(s * 0.12, 0.3, 0);
+      h.rotation.z = s > 0 ? -Math.PI / 2 - 0.15 : Math.PI / 2 + 0.15;
+      g.add(h);
+    }
+    g.visible = false;
+    return g;
+  }
+
   // ── BUILD ONE PLAYER ──────────────────────────────────────
   // info = roster entry { id, team, role, charId, name, nick, human }
   // opts = { bare: true } for portraits (no ring / name tag)
@@ -470,6 +553,25 @@ const Humans = (function () {
       if (m) ownGeo.push(m.geometry);
     });
 
+    // Captain's armband: white, with a C, on the left upper arm
+    let band = null;
+    if (info.captain) {
+      band = new THREE.Mesh(
+        geo('band', () => new THREE.CylinderGeometry(0.071, 0.069, 0.075, 16, 1, true)),
+        new THREE.MeshStandardMaterial({ map: getBandTex(), roughness: 0.6, side: THREE.DoubleSide })
+      );
+      band.position.set(0, -0.1, 0);
+      band.scale.set(thick, 1, thick);
+      armL.sh.add(band);
+    }
+
+    // The cup (only made when this player lifts it)
+    let cup = null;
+    function getCup() {
+      if (!cup) { cup = makeCup(); spine.add(cup); }
+      return cup;
+    }
+
     // Ground ring + name tag
     let ring = null, label = null;
     if (!opts.bare) {
@@ -481,7 +583,7 @@ const Humans = (function () {
       ring.renderOrder = 1;
       group.add(ring);
       const tag = info.human && info.nick ? info.nick : (info.name || ch.name || '');
-      label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(tag, info.team), transparent: true, depthWrite: false }));
+      label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(tag, info.team, info.captain), transparent: true, depthWrite: false }));
       label.scale.set(0.72, 0.18, 1);
       label.renderOrder = 2;
       group.add(label);
@@ -508,11 +610,13 @@ const Humans = (function () {
     // ── POSE STATE ──
     const KEYS = ['bodyY', 'bodyOz', 'bodyX', 'bodyZ', 'pelY', 'spX', 'spY', 'spZ', 'nkX', 'nkY',
       'hipLx', 'hipLz', 'hipRx', 'hipRz', 'kneeL', 'kneeR', 'ankL', 'ankR',
-      'shLx', 'shLz', 'shRx', 'shRz', 'elL', 'elR'];
+      'shLx', 'shLz', 'shRx', 'shRz', 'elL', 'elR', 'elLy', 'elRy'];
+    // The forearm can twist around the upper arm (elLy/elRy): flexion first, then the twist.
+    armL.el.rotation.order = armR.el.rotation.order = 'YXZ';
     const T = {}, C = {};
     KEYS.forEach(k => { T[k] = 0; C[k] = 0; });
     C.bodyY = HIP_H;
-    const st = { face: 0, anim: '', t: 0, lastT: 0, phase: Math.random(), bob: 0, auto: true, first: true };
+    const st = { face: 0, anim: '', t: 0, lastT: 0, phase: Math.random(), bob: 0, spin: 0, cup: -1, auto: true, first: true };
     const seed = (info.id || 0) * 1.7 + (ch.id || 0);
     const rightFooted = look.foot !== 'L';
     // Helpers to write "kicking side" / "other side" values
@@ -526,7 +630,9 @@ const Humans = (function () {
       T.elL = T.elR = -0.2;
       T.kneeL = T.kneeR = 0.08;
       st.bob = 0;
+      st.spin = 0;
       st.auto = true;
+      st.cup = -1;
     }
 
     function poseIdle(s, ctx) {
@@ -682,6 +788,211 @@ const Humans = (function () {
       T.spY += -0.28 * u * sideSign;
     }
 
+
+    // ── CAPTAIN MOMENTS ──────────────────────────────────────
+    // Joint reminders: shoulder x < 0 swings the arm forward/up (−π = straight up),
+    // shoulder z swings it out to the side (left +, right −), elbow < 0 bends it,
+    // elLy/elRy twist the forearm round the upper arm, spine x > 0 leans forward,
+    // neck x < 0 looks up, hip x < 0 lifts the leg forward, knee > 0 bends it.
+    const H90 = Math.PI / 2;
+
+    // Kick-off ritual: shaking hands (the right hands meet in the middle)
+    function poseShake(t) {
+      const pump = t > 0.4 ? Math.sin((t - 0.4) * 13) * 0.07 : 0;
+      T.shRx = -1.05 + pump; T.shRz = 0.32; T.elR = -0.15;
+      T.spX = 0.08; T.nkX = 0.05;
+    }
+    // The home captain flicks the coin up and follows it with their eyes
+    const COIN_FLY = 1.35;
+    function lookAtCoin(t) {
+      const k = (t - 0.25) / COIN_FLY;
+      T.nkX = k < 0 ? 0 : k < 1 ? -0.6 * Math.sin(k * Math.PI) + 0.25 * k : 0.38;
+    }
+    function poseToss(t) {
+      if (t < 0.22) { T.shRx = -1.05; T.shRz = 0.15; T.elR = -1.45; }
+      else if (t < 0.6) { T.shRx = -2.0; T.shRz = 0.1; T.elR = -0.55; }
+      lookAtCoin(t);
+    }
+    function poseClap(clock) {
+      const s = Math.abs(Math.sin(clock * 11 + seed)) * 0.22;
+      T.shLx = T.shRx = -1.12; T.shLz = -0.3 + s; T.shRz = 0.3 - s; T.elL = T.elR = -1.05;
+    }
+    // Losing at full time: hands on hips or on the head, looking down
+    function poseSad() {
+      if ((ch.id || 0) % 2) { T.shLx = T.shRx = 0.25; T.shLz = 0.55; T.shRz = -0.55; T.elL = T.elR = -1.65; }
+      else { T.shLz = 2.6; T.shRz = -2.6; T.elL = T.elR = -1.9; T.elLy = H90; T.elRy = -H90; }
+      T.nkX = 0.5; T.spX = 0.12;
+    }
+    // Full time: hold the cup at the chest, lift it over the head, pump it
+    function poseTrophy(t, clock) {
+      const u = ease(clamp((t - 0.9) / 0.8, 0, 1));
+      const pump = t > 1.7 ? Math.sin((t - 1.7) * 6) : 0;
+      // At the chest
+      const chest = { shx: -0.95, shz: 0.22, el: -1.35, ely: 0 };
+      // Over the head (arms up, forearms turned in towards the cup)
+      const up = { shx: -0.35 + pump * 0.06, shz: 2.85, el: -0.5, ely: H90 };
+      T.shLx = T.shRx = lerp(chest.shx, up.shx, u);
+      T.shLz = lerp(-chest.shz, up.shz, u); T.shRz = -T.shLz;
+      T.elL = T.elR = lerp(chest.el, up.el, u);
+      T.elLy = lerp(0, up.ely, u); T.elRy = -T.elLy;
+      T.nkX = -0.45 * u; T.spX = -0.06 * u;
+      st.bob += Math.max(0, pump) * 0.05;
+      st.cup = u + pump * 0.04;
+    }
+
+    // ── SIGNATURE CELEBRATIONS (one per character) ────────────
+    // A captain does theirs when the team scores, and a short version at kick-off.
+    // Returns how snappy the blend is.
+    function poseSignature(t, clock) {
+      const id = ch.id || 0;
+      const sw = Math.sin(clock * 2.2 + seed);
+      switch (id) {
+        case 1: {   // Duarte — The Wall: arms wide, then a big glove clap
+          const p = t % 1.5, u = p > 1.0 && p < 1.4 ? Math.sin((p - 1.0) / 0.4 * Math.PI) : 0;
+          T.shLz = lerp(1.5, -0.25, u); T.shRz = -T.shLz; T.shLx = T.shRx = lerp(-0.1, -1.5, u);
+          T.elL = T.elR = -0.1; T.spX = -0.12; T.hipLz = 0.18; T.hipRz = -0.18;
+          return 20;
+        }
+        case 2: {   // Jari — Glove Kiss: kiss the glove, then both arms to the sky
+          const p = t % 3;
+          if (p < 0.9) { T.shRx = -1.5; T.shRz = 0.45; T.elR = -2.45; T.nkX = 0.1; }
+          else { T.shLx = T.shRx = -2.95; T.shLz = 0.2; T.shRz = -0.2; T.elL = T.elR = -0.05; T.nkX = -0.55; }
+          return 14;
+        }
+        case 3: {   // Diego — Knee Slide: on his knees, arms wide, head back
+          st.auto = false;
+          T.bodyY = L_THIGH + 0.06; T.bodyX = -0.3 + Math.sin(clock * 3) * 0.04;
+          T.hipLx = T.hipRx = 0.1; T.kneeL = T.kneeR = 1.55; T.ankL = T.ankR = 0.5;
+          T.shLz = 1.45; T.shRz = -1.45; T.shLx = T.shRx = -0.35; T.elL = T.elR = -0.1;
+          T.nkX = -0.55; T.spX = -0.1;
+          return 12;
+        }
+        case 4: {   // Vitor — The Archer: draw the bow, let the arrow fly
+          const p = t % 1.8, fly = p > 1.2 && p < 1.55;
+          T.spY = 0.9;
+          T.shLx = -1.57; T.shLz = 0; T.elL = 0;
+          if (fly) { T.shRx = -1.2; T.shRz = -1.25; T.elR = -0.2; }
+          else { T.shRx = 0; T.shRz = -1.57; T.elR = -2.6; }
+          T.hipLz = 0.12; T.hipRz = -0.12;
+          return fly ? 30 : 12;
+        }
+        case 5: {   // Vieira — The Salute: stands tall, salutes the crowd
+          T.shRx = -0.6; T.shRz = -1.35; T.elR = -2.4;
+          T.spX = -0.08; T.spY = Math.sin(clock * 1.2) * 0.35; T.hipLz = T.hipRz = 0;
+          return 12;
+        }
+        case 6: {   // Guilherme — The Conductor: leads the orchestra (the crowd)
+          const w = clock * 7;
+          T.shLx = -1.7 + Math.sin(w) * 0.35; T.shRx = -1.7 + Math.sin(w + 1.2) * 0.35;
+          T.shLz = 0.45; T.shRz = -0.45;
+          T.elL = -0.9 + Math.sin(w) * 0.35; T.elR = -0.9 + Math.sin(w + 1.2) * 0.35;
+          T.spY = Math.sin(clock * 3.5) * 0.2; T.nkX = -0.2;
+          return 18;
+        }
+        case 7: {   // Sendas — Spin & Point: a full turn, then points at the fans
+          const p = t % 2.8;
+          if (p < 0.8) { st.spin = TAU * ease(p / 0.8); T.shLx = T.shRx = -0.4; T.elL = T.elR = -2.0; }
+          else { T.shLx = T.shRx = -1.55; T.shLz = 0.22; T.shRz = -0.22; T.elL = T.elR = 0; }
+          return 18;
+        }
+        case 8: {   // Martim — Double Flex: both biceps
+          T.shLx = T.shRx = -H90; T.shLz = H90; T.shRz = -H90;
+          T.elL = T.elR = -1.95 + Math.sin(clock * 7) * 0.18;
+          T.nkY = Math.sin(clock * 1.5) > 0 ? 0.7 : -0.7; T.spX = -0.1;
+          return 14;
+        }
+        case 9: {   // Vinícius — Samba: quick feet, swinging hips, rolling arms
+          const w = clock * 9;
+          T.hipLx = Math.sin(w) * 0.35 - 0.15; T.hipRx = -Math.sin(w) * 0.35 - 0.15;
+          T.kneeL = 0.35 + Math.max(0, Math.sin(w)) * 0.4; T.kneeR = 0.35 + Math.max(0, -Math.sin(w)) * 0.4;
+          T.bodyZ = Math.sin(w / 2) * 0.07; T.spZ = -Math.sin(w / 2) * 0.15;
+          T.shLx = -0.7 + Math.sin(w) * 0.4; T.shRx = -0.7 - Math.sin(w) * 0.4;
+          T.shLz = 0.35; T.shRz = -0.35; T.elL = T.elR = -1.5;
+          st.bob += Math.abs(Math.sin(w)) * 0.03;
+          return 22;
+        }
+        case 10: {  // Helio — Shhh: a finger on the lips for the away fans
+          T.shRx = -1.4; T.shRz = 0.42; T.elR = -2.5;
+          T.shLz = 0.55; T.shLx = 0.25; T.elL = -1.6;
+          T.nkY = Math.sin(clock * 1.4) * 0.5; T.spY = T.nkY * 0.4;
+          return 12;
+        }
+        case 11: {  // Mohammed — The Rocket: crouch, then blast off with arms up
+          const p = t % 2.2;
+          if (p < 0.6) { T.hipLx = T.hipRx = -0.9; T.kneeL = T.kneeR = 1.4; T.spX = 0.5; T.shLx = T.shRx = 0.6; T.elL = T.elR = -0.1; }
+          else {
+            if (p < 1.3) st.bob += Math.sin((p - 0.6) / 0.7 * Math.PI) * 0.55;
+            T.hipLx = T.hipRx = 0; T.kneeL = T.kneeR = 0.05;
+            T.shLx = T.shRx = -3.0; T.shLz = -0.1; T.shRz = 0.1; T.elL = T.elR = 0; T.nkX = -0.4;
+          }
+          return 20;
+        }
+        case 12: {  // Breno — Crest Thump: thumps the badge, then points at the crowd
+          const p = t % 2.6;
+          if (p < 1.4) { T.shRx = -0.95 - Math.max(0, Math.sin(p * 14)) * 0.22; T.shRz = 0.75; T.elR = -2.2; T.nkX = 0.15; }
+          else { T.shRx = -1.75; T.shRz = -0.35; T.elR = 0; T.nkX = -0.1; }
+          T.shLz = 0.35;
+          return 20;
+        }
+        case 13: {  // Rafael — Heart Hands: a heart above his head
+          T.shLz = 3.0; T.shRz = -3.0; T.shLx = T.shRx = -0.1;
+          T.elL = T.elR = -0.9; T.elLy = H90; T.elRy = -H90;
+          T.spZ = sw * 0.12; T.bodyZ = sw * 0.04; T.nkX = -0.15;
+          return 12;
+        }
+        case 14: {  // Rogerio — The Robot: stiff moves, one pose after another
+          const k = Math.floor(t / 0.4) % 4;
+          if (k === 0 || k === 2) { T.shLx = T.shRx = -H90; T.shLz = H90; T.shRz = -H90; T.elL = T.elR = -H90; T.spY = k === 0 ? 0.45 : -0.45; }
+          else if (k === 1) { T.shLx = T.shRx = -H90; T.elL = T.elR = -H90; T.nkY = 0.6; }
+          else { T.shLx = -3.0; T.elL = 0; T.shRx = 0.1; T.elR = -0.05; T.nkY = -0.6; }
+          return 40;
+        }
+        case 15: {  // Gustavo — The Surfer: riding a wave
+          T.pelY = 1.2; T.spY = -0.6; T.hipLx = T.hipRx = -0.55; T.kneeL = T.kneeR = 0.75;
+          T.hipLz = 0.25; T.hipRz = -0.25;
+          T.shLz = 1.3 + sw * 0.3; T.shRz = -1.3 + sw * 0.3; T.elL = T.elR = -0.2;
+          T.spZ = sw * 0.18; T.bodyZ = sw * 0.08;
+          return 10;
+        }
+        case 16: {  // Enzo — Lion Roar: crouched, claws out, roaring
+          const p = t % 1.3, l = p < 0.3 ? Math.sin(p / 0.3 * Math.PI) : 0;
+          T.spX = 0.5; T.hipLx = T.hipRx = -0.6; T.kneeL = T.kneeR = 0.75;
+          T.shLx = T.shRx = -1.3 - l * 0.35; T.shLz = 0.45; T.shRz = -0.45; T.elL = T.elR = -1.3 + l * 0.5;
+          T.nkX = -0.55; T.bodyOz = l * 0.14;
+          return 18;
+        }
+        case 17: {  // Luís — Take a Bow: one arm across, the other out wide
+          const p = t % 2.4, u = Math.sin(Math.min(1, p / 1.2) * Math.PI);
+          T.spX = 0.95 * u; T.nkX = 0.25 * u;
+          T.shRx = -0.6; T.shRz = 0.75; T.elR = -1.7;
+          T.shLz = 1.1; T.shLx = 0.35; T.elL = -0.2; T.hipRx = 0.25;
+          return 10;
+        }
+        case 18: {  // Miranda — Binoculars: scanning the stands
+          T.shLx = T.shRx = -1.55; T.shLz = -0.35; T.shRz = 0.35; T.elL = T.elR = -2.35;
+          T.spY = Math.sin(clock * 1.1) * 0.7; T.nkX = -0.05;
+          return 12;
+        }
+        case 19: {  // Leonardo Martins — Chef's Kiss: kiss the fingertips, throw it out
+          const p = t % 2.0;
+          if (p < 0.6) { T.shRx = -1.45; T.shRz = 0.4; T.elR = -2.45; }
+          else { T.shRx = -1.9; T.shRz = -0.7; T.elR = -0.15; T.nkX = -0.25; }
+          return p < 0.6 ? 14 : 26;
+        }
+        case 20: {  // Santiago — Starfish: jumps into a star again and again
+          const p = t % 1.0, air = p > 0.15 && p < 0.7;
+          if (air) {
+            st.bob += Math.sin((p - 0.15) / 0.55 * Math.PI) * 0.38;
+            T.shLz = 2.5; T.shRz = -2.5; T.elL = T.elR = 0; T.hipLz = 0.45; T.hipRz = -0.45; T.kneeL = T.kneeR = 0.05;
+          } else { T.hipLx = T.hipRx = -0.3; T.kneeL = T.kneeR = 0.55; T.shLz = 0.3; T.shRz = -0.3; }
+          return 24;
+        }
+        default:
+          poseCelebrate(clock);
+          return 14;
+      }
+    }
+
     // Height of the hip above the sole for one leg
     const legV = (hx, hz, k) => Math.cos(hz) * (L_THIGH * Math.cos(hx) + L_SHIN * Math.cos(hx + k) + FOOT * Math.cos(hx + k) * 0.9);
 
@@ -697,7 +1008,7 @@ const Humans = (function () {
       legL.ank.rotation.x = C.ankL; legR.ank.rotation.x = C.ankR;
       armL.sh.rotation.set(C.shLx, 0, C.shLz);
       armR.sh.rotation.set(C.shRx, 0, C.shRz);
-      armL.el.rotation.x = C.elL; armR.el.rotation.x = C.elR;
+      armL.el.rotation.set(C.elL, C.elLy, 0); armR.el.rotation.set(C.elR, C.elRy, 0);
     }
 
     // ── PER-FRAME UPDATE ──
@@ -740,13 +1051,22 @@ const Humans = (function () {
           case 'hold': poseHold(); break;
           case 'celebrate': poseCelebrate(ctx.clock || 0); break;
           case 'fall': poseFall(t); rate = 16; break;
+          // Captains (and the full-time ceremony)
+          case 'shake': poseShake(t); rate = 10; break;
+          case 'toss': poseToss(t); rate = 18; break;
+          case 'coin': lookAtCoin(t); break;
+          case 'clap': poseClap(ctx.clock || 0); rate = 22; break;
+          case 'sig': rate = poseSignature(t, ctx.clock || 0); break;
+          case 'trophy': poseTrophy(t, ctx.clock || 0); rate = 12; break;
+          case 'sad': poseSad(); rate = 6; break;
         }
         if (ctx.charging && A !== 'kick') poseCharge(ctx.charging);
       }
 
-      // Look at the ball
+      // Whole-body spin (some celebrations), then look at the ball
+      root.rotation.y = st.face + st.spin;
       const b = ctx.snap && ctx.snap.ball;
-      if (b && A !== 'dive' && A !== 'slide') {
+      if (b && !NO_LOOK[A]) {
         const dx = b.x - s.x, dz = b.z - s.z, d = Math.hypot(dx, dz);
         if (d > 0.6) {
           const rel = wrap(Math.atan2(dx, dz) - st.face);
@@ -765,6 +1085,14 @@ const Humans = (function () {
       C.bodyY += (wantY - C.bodyY) * (st.first ? 1 : 1 - Math.exp(-(st.auto ? 30 : rate) * dt));
       st.first = false;
       apply();
+
+      // The cup: from the chest (0) to over the head (1)
+      if (st.cup >= 0) {
+        const c = getCup();
+        c.visible = ctx.alpha === undefined || ctx.alpha >= 0.3;
+        const u = st.cup;
+        c.position.set(0, lerp(0.2, 0.74, u), lerp(0.45, 0.2, Math.min(1, u)));
+      } else if (cup) cup.visible = false;
 
       head.visible = !ctx.firstPerson;
 
@@ -861,6 +1189,8 @@ const Humans = (function () {
       if (ring) ring.material.dispose();
       if (label) { label.material.map.dispose(); label.material.dispose(); }
       if (aura) { aura.material.dispose(); pillar.material.dispose(); wallRing.material.dispose(); }
+      if (band) band.material.dispose();
+      if (cup) cup.traverse(o => { if (o.material) o.material.dispose(); });
     }
 
     return { group, root, head, update, settle, setAlpha, silhouette, dispose, look };
@@ -984,5 +1314,5 @@ const Humans = (function () {
     pv.renderer.render(pv.scene, pv.camera);
   }
 
-  return { build, portrait, preview, kitFor, KITS };
+  return { build, portrait, preview, kitFor, KITS, SIGNATURES };
 })();

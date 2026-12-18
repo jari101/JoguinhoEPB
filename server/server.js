@@ -413,7 +413,8 @@ class Room {
         }
       }
     }
-    if (m.phase === 'fulltime' && !this.endAt) this.endAt = now + 9000;
+    // Full time: the trophy ceremony, then the result screen, then back to the lobby
+    if (m.phase === 'fulltime' && !this.endAt) this.endAt = now + (MATCH.ceremony + 6) * 1000;
     if (this.endAt && now > this.endAt) this.backToLobby();
     else if (this.emptySince && Date.now() - this.emptySince > LIMITS.emptyGameGrace) this.close();
   }

@@ -100,7 +100,13 @@
     outPause: 0.9,              // ball over a line: play stops this long...
     restartPause: 1.1,          // ...then the taker waits this long on the spot
     restartGap: 5,              // opponents keep this far from a kick-in / corner
-    snapshotRate: 20            // online: state updates sent per second
+    snapshotRate: 20,           // online: state updates sent per second
+    // The captains' kick-off ritual (seconds from its start): they meet in the
+    // middle, shake hands, toss a coin (the winner kicks off) and each does
+    // their signature gesture.
+    ritual: { total: 8, shake: 1.1, toss: 2.9, land: 4.5, sig: 5.0 },
+    // Full time: the winners gather round their captain, who lifts the cup.
+    ceremony: 7.5               // seconds before the result screen (when somebody won)
   };
 
   // Formations and game modes are in shared/maps.js too.

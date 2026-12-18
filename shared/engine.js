@@ -191,6 +191,10 @@
       phase: 'kickoff',
       phaseTimer: MATCH.kickoffPause,
       kickoffTeam: 0,
+      firstKick: 0,          // who kicked off the 1st half (the other team starts the 2nd)
+      coin: null,            // the coin toss winner (kick-off ritual)
+      ftT: 0,                // time since full time (for the trophy ceremony)
+      cupSpot: null,         // where the winning captain lifts the cup
       clock: 0,
       tick: 0,
       players: [],
@@ -255,7 +259,120 @@
     }
 
     resetPositions(m, 0);
+    // 5) The captains' kick-off ritual: handshake, coin toss, signature gestures.
+    const caps = m.players.filter(p => p.captain);
+    if (opts.ritual !== false && caps.length === 2) {
+      m.coin = Math.random() < 0.5 ? 0 : 1;
+      m.phase = 'ritual';
+      m.phaseTimer = MATCH.ritual.total;
+      setupRitual(m);
+    }
     return m;
+  }
+
+  // ============================================================
+  // CAPTAINS: kick-off ritual, full-time trophy ceremony
+  // ============================================================
+  function setAnim(p, a) { if (p.anim !== a) { p.anim = a; p.animT = 0; } }
+
+  // The two captains meet on the centre spot (the ball between their feet),
+  // everybody else waits at their place, out of the circle, looking at them.
+  function setupRitual(m) {
+    const ko = kickoffSpot(m);
+    const keep = Math.max(4.5, m.oneNet ? 5 : m.field.centerRadius);
+    for (const p of m.players) {
+      if (p.captain) {
+        const s = p.team === 0 ? -1 : 1;
+        p.x = ko.x + s * 0.52; p.z = ko.z;
+        p.facing = s < 0 ? Math.PI / 2 : -Math.PI / 2;
+        continue;
+      }
+      if (p.sentOff > 0) continue;
+      const pos = formationPos(m, p.team, p.slot);
+      const dx = pos.x - ko.x, dz = pos.z - ko.z, d = hyp(dx, dz);
+      if (d < keep) {
+        const nx = d > 0.01 ? dx / d : (p.team === 0 ? -1 : 1), nz = d > 0.01 ? dz / d : 0;
+        pos.x = ko.x + nx * keep; pos.z = ko.z + nz * keep;
+      }
+      p.x = pos.x; p.z = pos.z;
+      p.facing = yawOf(ko.x - p.x, ko.z - p.z);
+    }
+  }
+
+  function ritualStep(m) {
+    const R = MATCH.ritual;
+    const t = R.total - m.phaseTimer;
+    for (const p of m.players) {
+      p.actions.length = 0;
+      p.vx = p.vz = 0;
+      if (p.sentOff > 0) continue;
+      if (p.captain) setAnim(p, t < R.shake ? 'idle' : t < R.toss ? 'shake' : t < R.sig ? (p.team === 0 ? 'toss' : 'coin') : 'sig');
+      else setAnim(p, t >= R.shake && t < R.toss ? 'clap' : 'idle');
+    }
+    if (t >= R.land && !m.coinShown) { m.coinShown = true; emit(m, { t: 'coin', team: m.coin }); }
+  }
+
+  // Offline: Enter skips the ceremony
+  function skipRitual(m) {
+    if (m.phase !== 'ritual') return;
+    if (!m.coinShown) { m.coinShown = true; emit(m, { t: 'coin', team: m.coin }); }
+    m.phaseTimer = 0;
+  }
+
+  // Full time: the winning captain walks a few steps towards the centre and lifts
+  // the cup facing the main stand; teammates run over and jump around behind.
+  // Losers hang their heads.
+  function ceremony(m, dt) {
+    const w = winner(m);
+    m.ftT += dt;
+    if (w >= 0 && !m.cupSpot) {
+      const cap = m.players.find(p => p.team === w && p.captain && p.sentOff <= 0) || m.players.find(p => p.team === w);
+      const ko = kickoffSpot(m);
+      const dx = ko.x - cap.x, dz = ko.z - cap.z, d = hyp(dx, dz), go = Math.min(d, 8);
+      const F = m.field;
+      m.cupSpot = {
+        x: clamp(cap.x + (d > 0.01 ? dx / d * go : 0), -F.halfL + 4, F.halfL - 4),
+        z: clamp(cap.z + (d > 0.01 ? dz / d * go : 0), -F.halfW + 5, F.halfW - 4)
+      };
+    }
+    const ko = m.cupSpot || kickoffSpot(m);
+    const mates = w < 0 ? [] : m.players.filter(p => p.team === w && !p.captain && p.sentOff <= 0);
+    for (const p of m.players) {
+      p.actions.length = 0;
+      if (p.sentOff > 0 || w < 0 || p.team !== w) {
+        p.vx = p.vz = 0;
+        if (p.sentOff > 0) continue;
+        // Losers walk out of the way of the trophy (so they don't block the picture)
+        const ax = p.x - ko.x, az = p.z - ko.z, ad = hyp(ax, az);
+        if (w >= 0 && p.team !== 2 && ad < 4.2) {
+          const ux = ad > 0.01 ? ax / ad : 0, uz = ad > 0.01 ? az / ad : -1;
+          p.vx = ux * 2.2; p.vz = uz * 2.2;
+          p.x += p.vx * dt; p.z += p.vz * dt;
+          p.facing = yawOf(ux, uz);
+          setAnim(p, 'idle');
+        } else setAnim(p, w < 0 || p.team === 2 ? 'idle' : 'sad');
+        continue;
+      }
+      let tx = ko.x, tz = ko.z;
+      if (!p.captain) {
+        const i = mates.indexOf(p), n = Math.max(1, mates.length - 1);
+        const a = Math.PI * (0.12 + 0.76 * (n ? i / n : 0.5));
+        const r = 2.0 + (i % 2) * 0.9;
+        tx = ko.x + Math.cos(a) * r; tz = ko.z + Math.sin(a) * r;
+      }
+      const dx = tx - p.x, dz = tz - p.z, d = hyp(dx, dz);
+      if (d > 0.12) {
+        const sp = Math.min(p.captain ? 4.5 : 8, d * 2.2 + 0.6);
+        p.vx = dx / d * sp; p.vz = dz / d * sp;
+        p.x += p.vx * dt; p.z += p.vz * dt;
+        p.facing = yawOf(dx, dz);
+        setAnim(p, p.captain ? 'run' : 'celebrate');
+      } else {
+        p.vx = p.vz = 0;
+        p.facing = Math.PI;            // towards the main stand (and the TV camera)
+        setAnim(p, p.captain ? 'trophy' : 'celebrate');
+      }
+    }
   }
 
   // Where a player stands at kick-off (and the base of the AI's positioning).
@@ -351,7 +468,9 @@
     updatePhase(m, dt);
 
     const live = m.phase === 'play' || m.phase === 'goal';
-    if (live) {
+    if (m.phase === 'ritual') ritualStep(m);
+    else if (m.phase === 'fulltime') ceremony(m, dt);
+    else if (live) {
       for (const p of m.players) if (!p.human) aiThink(m, p, dt);
       for (const p of m.players) processActions(m, p);
       for (const p of m.players) movePlayer(m, p, dt);
@@ -370,8 +489,7 @@
       for (const p of m.players) {
         p.actions.length = 0;
         p.vx = p.vz = 0;
-        if (m.phase === 'fulltime') p.anim = p.team === winner(m) ? 'celebrate' : 'idle';
-        else if (p.anim !== 'celebrate') p.anim = 'idle';
+        if (p.anim !== 'celebrate' && p.anim !== 'sig') p.anim = 'idle';
       }
     }
     if (H.update) H.update(m, dt, api);
@@ -409,6 +527,14 @@
     m.phaseTimer -= dt;
     if (m.phaseTimer > 0) return;
     switch (m.phase) {
+      case 'ritual':
+        // The coin toss winner kicks off the 1st half
+        m.firstKick = m.coin === null ? 0 : m.coin;
+        resetPositions(m, m.firstKick);
+        m.phase = 'kickoff';
+        m.phaseTimer = MATCH.kickoffPause;
+        emit(m, { t: 'kickoff' });
+        break;
       case 'kickoff':
       case 'freekick':
         m.phase = 'play';
@@ -426,7 +552,7 @@
       case 'halftime':
         m.half = 2;
         m.time = m.halfDuration;
-        resetPositions(m, 1);
+        resetPositions(m, 1 - m.firstKick);
         m.phase = 'kickoff';
         m.phaseTimer = MATCH.kickoffPause;
         emit(m, { t: 'secondHalf' });
@@ -1323,7 +1449,7 @@
     m.phaseTimer = MATCH.goalPause;
     m.kickoffTeam = 1 - team;
     m.lastShot = null;
-    for (const p of m.players) if (p.team === team && p.sentOff <= 0) { p.anim = 'celebrate'; p.animT = 0; }
+    for (const p of m.players) if (p.team === team && p.sentOff <= 0) { p.anim = p.captain ? 'sig' : 'celebrate'; p.animT = 0; }
     emit(m, { t: 'goal', team, scorer, assist, ownGoal, score: m.score.slice() });
     if (H.onGoal) H.onGoal(m, team, scorer, api);
   }
@@ -1808,16 +1934,17 @@
   // ANIMATION STATE (what the renderer should show)
   // ============================================================
   function updateAnims(m) {
+    if (m.phase === 'ritual' || m.phase === 'fulltime') return;   // set by ritualStep / ceremony
     for (const p of m.players) {
       if (p.sentOff > 0) { p.anim = 'bench'; continue; }
       if (p.state === 'slide') { p.anim = 'slide'; continue; }
       if (p.state === 'dive') { p.anim = 'dive'; continue; }
-      const busy = { kick: 0.4, volley: 0.45, pass: 0.35, header: 0.45, jump: 9, celebrate: 9, fall: 0.8 }[p.anim];
+      const busy = { kick: 0.4, volley: 0.45, pass: 0.35, header: 0.45, jump: 9, celebrate: 9, sig: 9, fall: 0.8 }[p.anim];
       if (busy !== undefined && p.animT < busy) {
         if (p.anim === 'jump' && p.onGround && p.animT > 0.15) { /* landed */ }
         else continue;
       }
-      if (p.anim === 'celebrate' && m.phase === 'goal') continue;
+      if ((p.anim === 'celebrate' || p.anim === 'sig') && m.phase === 'goal') continue;
       if (p.holding) { p.anim = 'hold'; continue; }
       const sp = hyp(p.vx, p.vz);
       const next = !p.onGround ? 'jump' : sp > 0.4 ? (p.sprinting ? 'sprint' : 'run') : 'idle';
@@ -1905,7 +2032,7 @@
     playerByKey, movePlayer, runSpeed, statMult, addBuff, emit, foul, giveBall,
     poke, launchBall, resetPositions, formationPos, benchPos, canKick, tackle, pass,
     attackDir, ownGoalX, enemyGoalX, inOwnBox, yawOf, wrapAngle, clamp, gauss, charById,
-    laneOpen, findPassTarget, onControl
+    laneOpen, findPassTarget, onControl, skipRitual, kickoffSpot, winner
   };
 
   if (isNode) module.exports = api;
