@@ -706,7 +706,7 @@ const Humans = (function () {
       dt = Math.min(dt || 0, 0.1);
       root.position.set(s.x, s.y, s.z);
       const benched = s.anim === 'bench';
-      const face = benched ? 0 : s.facing;
+      const face = benched ? (s.benchFace || 0) : s.facing;   // on a bench: facing out from it
       if (st.first) { st.face = face; }
       st.face += wrap(face - st.face) * (1 - Math.exp(-18 * dt));
       st.face = wrap(st.face);
@@ -800,7 +800,7 @@ const Humans = (function () {
 
       // Ring & name tag
       if (ring) {
-        ring.visible = !benched && !hidden;
+        ring.visible = !benched && !hidden && !ctx.noRing;
         ring.position.set(s.x, 0.016, s.z);
         if (ctx.isLocal) {
           ring.material.color.copy(col('#ffc83d'));
@@ -894,11 +894,13 @@ const Humans = (function () {
   }
 
   const portraitCache = {};
-  function portrait(c) {
+  // team: which kit to wear in the picture (0 = blue, 1 = red)
+  function portrait(c, team = 0) {
+    const key = c.id + ':' + team;
     try {
-      if (!portraitCache[c.id]) {
+      if (!portraitCache[key]) {
         const P = portraitStage();
-        const v = build({ id: 0, team: 0, role: c.role, charId: c.id, name: c.name }, { bare: true });
+        const v = build({ id: 0, team, role: c.role, charId: c.id, name: c.name }, { bare: true });
         v.settle();
         v.root.rotation.y = 0.32;
         P.scene.add(v.group);
@@ -906,12 +908,12 @@ const Humans = (function () {
         P.camera.position.set(0.05, 1.62 * h, 1.2);
         P.camera.lookAt(0, 1.53 * h, 0);
         P.renderer.render(P.scene, P.camera);
-        portraitCache[c.id] = P.renderer.domElement.toDataURL('image/png');
+        portraitCache[key] = P.renderer.domElement.toDataURL('image/png');
         P.scene.remove(v.group);
         v.dispose();
       }
       const img = new Image();
-      img.src = portraitCache[c.id];
+      img.src = portraitCache[key];
       img.alt = c.name;
       img.draggable = false;
       return img;

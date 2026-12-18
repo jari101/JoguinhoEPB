@@ -244,6 +244,16 @@
     }
     m.scale = clamp(F.halfL / 22, 1, 2.3);   // AI distances were tuned on a 44 m pitch
 
+    // 4) One captain per team: the one voted in the locker room (opts.captains =
+    //    { 0: key, 1: key }), else the first human, else the keeper, else anybody.
+    for (const team of [0, 1]) {
+      const mates = m.players.filter(p => p.team === team);
+      if (!mates.length) continue;
+      const key = opts.captains && opts.captains[team];
+      const cap = (key && mates.find(p => p.key === key)) || mates.find(p => p.human) || mates.find(p => p.role === 'GK') || mates[0];
+      cap.captain = true;
+    }
+
     resetPositions(m, 0);
     return m;
   }
@@ -1822,7 +1832,7 @@
   function roster(m) {
     return m.players.map(p => ({
       id: p.id, team: p.team, slot: p.slot, role: p.role, charId: p.charId,
-      name: p.name, nick: p.nick, human: p.human, key: p.key
+      name: p.name, nick: p.nick, human: p.human, key: p.key, captain: !!p.captain
     }));
   }
 

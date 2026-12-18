@@ -24,9 +24,20 @@ The matches are played at the Campo das Camélias. Each match picks a pitch at r
 
 Ball out of play: kick-ins from the touchline, corners and goal kicks on the full pitch, and the keeper's ball in one-net games.
 
+## The locker room and the captain
+
+Before every match each team goes to its locker room: white brick walls, open cubbies of glossy black lacquer with a hanger and space for boots, and a floating bench that only touches the floor at its ends. Two corridors lead to the showers and the toilets. On the wall, a whiteboard shows everyone's picture.
+
+- Walk with **WASD** and look with the mouse. **Click a teammate's picture** on the board to vote for captain (you can't vote for yourself). Online, everyone also clicks the **game mode** they want; only modes that fit everybody are offered.
+- You have **30 seconds**. When everyone presses **I'm ready**, it ends early.
+- When the time is up, the camera turns to the board and the winner gets the gold **C**.
+- **Most votes wins.** In a tie, whoever was voted for first wins. No votes means a random captain. If you are the only person on your team, you are the captain.
+- Against the computer, it's a short 8-second visit (press **Skip** or Enter to go straight to the pitch).
+
 ## Play against the computer
 
-No install needed. Open `index.html` in a browser, or use the hosted page. Pick a player and press **Start match**.
+No install needed. Open `index.html` in a browser, or use the hosted page. Pick a player and press **Start match**. You visit the locker room first, then kick off.
+
 
 ## Play online with friends
 
@@ -53,7 +64,8 @@ npm start
 
 4. Open that address. Friends on the same Wi-Fi open the **Same Wi-Fi** address.
 5. Click **Play online**, then **Create a room**, and share the 4-letter code. Friends type the code and press **Join**.
-6. In the lobby everyone picks a player and a team and presses **Ready**. The host chooses the game mode, the match length, the bots' level and whether bots fill the empty places, then presses **Start match**. The server picks the pitch and the time of day. Up to 20 people fit in a room; if a team has more players than the mode allows, the extra players watch that match.
+6. In the lobby everyone picks a player and a team and presses **Ready**. The host chooses the default game mode, the match length, the bots' level and whether bots fill the empty places, then presses **Start match**.
+7. Both teams go to their locker rooms for 30 seconds to vote for a captain and a game mode (see above). If nobody votes for a mode, the host's default is played. Then the server picks the pitch and the time of day, and the match starts. Up to 20 people fit in a room.
 
 If you lose the connection, press **Join** with the same code to get your player back. A bot plays for you while you're away.
 
@@ -90,11 +102,13 @@ Gamepads and touch screens work too. Press **H** in a match to see all controls.
 shared/          The game itself. Runs in the browser AND on the server.
   constants.js     Physics numbers, match rules
   maps.js          The pitches (real sizes and lines), game modes, formations
+  locker.js        Locker-room rules: floor plan, timers, vote counting
   characters.js    The 20 characters: stats, looks, abilities
   abilities.js     What every special and ultimate actually does
   engine.js        The match: players, ball physics, bots, goals
 js/              Only for the browser
   venue.js         The 3D grounds: stands, fences, floodlights, trees, sky
+  locker.js        The 3D locker room, the whiteboard and the vote
   render3d.js      Three.js scene, players, ball and camera
   humans.js        The 3D players and their animations
   input.js         Keyboard, mouse, gamepad and touch
@@ -122,3 +136,4 @@ css/style.css    All colours are at the top (:root)
 - **Colours:** the variables at the top of `css/style.css`. In-game kit colours are in `js/humans.js`.
 - **Pitch sizes, lines and game modes:** `shared/maps.js`. The 2º campo's size is an estimate, so change `length` and `width` there if you measure it.
 - **The look of a ground** (stands, trees, buildings, floodlights) and the times of day: `js/venue.js`.
+- **The locker room:** its size and floor plan (`ROOM`) and the vote times (`TIME`) are in `shared/locker.js`; how it looks (bricks, lacquer, lights, the whiteboard) is in `js/locker.js`.

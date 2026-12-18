@@ -31,6 +31,7 @@ const { WebSocketServer } = require('ws');
 
 const Engine = require('../shared/engine.js');
 const Maps = require('../shared/maps.js');
+const LK = require('../shared/locker.js');
 const { MATCH } = require('../shared/constants.js');
 const { CHARACTERS: CHARS } = require('../shared/characters.js');
 
@@ -147,7 +148,8 @@ class Room {
     this.clients = new Map();   // pid → Client
     this.nextPid = 1;
     this.hostPid = null;
-    this.state = 'lobby';       // lobby | game
+    this.state = 'lobby';       // lobby | locker | game
+    this.locker = null;         // the vote before the match (state 'locker')
     this.opts = { halfDuration: 300, botSkill: 0.96, mode: '5v5', fillBots: true };
     this.match = null;
     this.timer = null;
@@ -174,9 +176,13 @@ class Room {
   // keepSeat = the connection dropped (they may come back); false = they left on purpose.
   remove(client, keepSeat) {
     const playing = this.state === 'game' && client.playerId !== null && this.match;
+    const inLocker = this.state === 'locker' && client.inLocker;
     if (playing) this.toBot(client);            // a bot takes over their player
-    if (playing && keepSeat) client.ws = null;  // seat stays theirs until the match ends
-    else this.clients.delete(client.pid);
+    if ((playing || inLocker) && keepSeat) client.ws = null;  // seat stays theirs until the match ends
+    else {
+      this.clients.delete(client.pid);
+      if (inLocker) this.lockerForget(client);
+    }
     if (this.state === 'lobby' && !this.clients.size) return this.close();
     if (this.hostPid === client.pid || !this.clients.has(this.hostPid) || !this.isConnected(this.hostPid)) {
       const next = [...this.clients.values()].find(c => c.ws);
@@ -204,7 +210,7 @@ class Room {
       opts: this.opts,
       players: [...this.clients.values()].map(c => ({
         pid: c.pid, name: c.name, team: c.team, charId: c.charId, ready: c.ready,
-        online: !!c.ws, playing: c.playerId !== null
+        online: !!c.ws, playing: c.playerId !== null || !!c.inLocker
       }))
     };
   }
@@ -213,25 +219,152 @@ class Room {
     for (const c of this.clients.values()) if (c.ws) sendJson(c.ws, this.lobbyState(c));
   }
 
-  // ── Match ────────────────────────────────────────────────
+  // ── Locker room ──────────────────────────────────────────
+  // The host pressed Start: both teams go to their locker rooms
+  // (30 s, or 8 s if you're alone) to vote for a captain and a
+  // game mode. Then the result is shown and the match starts.
   start() {
     if (this.state !== 'lobby') return 'The match already started';
     const players = [...this.clients.values()].filter(c => c.ws);
     if (!players.length) return 'Nobody to play';
-    // Anyone who didn't pick gets a free character of a role their team still needs.
+    // Anyone who didn't pick gets a free character.
     for (const c of players) {
       if (c.charId) continue;
       const free = CHARS.filter(ch => ch.unlocked && !this.charTaken(ch.id, c.team, c.pid));
       c.charId = (free[Math.floor(Math.random() * free.length)] || CHARS[0]).id;
     }
+    const n = [0, 1].map(t => players.filter(c => c.team === t).length);
+    const choices = LK.modeChoices(n[0], n[1]);
+    const def = choices.includes(this.opts.mode) ? this.opts.mode : choices[0];
+    const solo = players.length === 1;
+    const duration = solo ? LK.TIME.solo : LK.TIME.vote;
+    this.locker = {
+      endsAt: Date.now() + duration * 1000, solo, choices, def,
+      votes: [{}, {}],          // per team: voterPid → { cand: pid, t }
+      modeVotes: {},            // voterPid → { cand: modeId, t }
+      pos: new Map(),           // pid → [x, z, yaw]
+      ready: new Set(),
+      bots: [0, 1].map(t => this.lockerBots(t, players, def)),
+      done: false
+    };
+    players.forEach(c => {
+      c.inLocker = true;
+      const mates = players.filter(o => o.team === c.team);
+      const sp = LK.spawn(mates.indexOf(c));
+      this.locker.pos.set(c.pid, [sp.x, sp.z, sp.yaw]);
+    });
+    this.state = 'locker';
+    for (const c of players) this.sendLocker(c);
+    this.timer = setInterval(() => this.lockerTick(), 100);
+    this.broadcastLobby();
+    log(`room ${this.code}: locker room (${players.length} human${players.length > 1 ? 's' : ''}, modes ${choices.join('/')})`);
+    return null;
+  }
+
+  // Characters for the bots sitting on the benches (just decoration)
+  lockerBots(team, players, mode) {
+    const humans = players.filter(c => c.team === team);
+    const gm = Maps.MODES[mode];
+    const want = Math.max(0, Math.min(6, (gm ? gm.size : 5) - humans.length));
+    if (!this.opts.fillBots) return [];
+    const free = CHARS.filter(ch => ch.unlocked && !humans.some(c => c.charId === ch.id));
+    return free.sort(() => Math.random() - 0.5).slice(0, want).map(ch => ch.id);
+  }
+
+  lockerPeople(team) {
+    return [...this.clients.values()].filter(c => c.inLocker && c.team === team).map(c => {
+      const ch = CHARS.find(x => x.id === c.charId);
+      return { id: c.pid, name: c.name, charId: c.charId, role: ch ? ch.role : 'MID', human: true };
+    });
+  }
+
+  sendLocker(c) {
+    const L = this.locker;
+    sendJson(c.ws, {
+      t: 'locker', team: c.team, you: c.pid, people: this.lockerPeople(c.team), bots: L.bots[c.team],
+      left: Math.max(0, (L.endsAt - Date.now()) / 1000), solo: L.solo,
+      choices: L.choices.length > 1 ? L.choices : null, def: L.def
+    });
+  }
+
+  // Somebody left the locker room for good: their votes go with them.
+  lockerForget(client) {
+    const L = this.locker;
+    if (!L) return;
+    for (const v of L.votes) {
+      delete v[client.pid];
+      for (const k in v) if (v[k].cand === client.pid) delete v[k];
+    }
+    delete L.modeVotes[client.pid];
+    L.pos.delete(client.pid);
+    L.ready.delete(client.pid);
+  }
+
+  lockerHumans() { return [...this.clients.values()].filter(c => c.inLocker && c.ws); }
+
+  lockerTick() {
+    const L = this.locker;
+    if (!L || L.done) return;
+    const left = Math.max(0, (L.endsAt - Date.now()) / 1000);
+    const here = this.lockerHumans();
+    if (!here.length) {
+      if (this.emptySince && Date.now() - this.emptySince > LIMITS.emptyGameGrace) return this.close();
+      if (left > 0) return;
+    }
+    const mv = LK.tally(L.modeVotes);
+    for (const c of here) {
+      const team = c.team;
+      const pos = [];
+      for (const o of here) if (o.team === team && o.pid !== c.pid && L.pos.has(o.pid)) pos.push([o.pid, ...L.pos.get(o.pid)]);
+      const my = L.votes[team][c.pid], mm = L.modeVotes[c.pid];
+      sendJson(c.ws, {
+        t: 'lk', left: +left.toFixed(2), v: LK.tally(L.votes[team]), mv,
+        my: my ? my.cand : null, mm: mm ? mm.cand : null, pos,
+        rdy: here.filter(o => L.ready.has(o.pid)).length, tot: here.length
+      });
+    }
+    const allReady = here.length > 0 && here.every(c => L.ready.has(c.pid));
+    if (left <= 0 || allReady) this.lockerEnd();
+  }
+
+  lockerEnd() {
+    const L = this.locker;
+    L.done = true;
+    clearInterval(this.timer);
+    this.timer = null;
+    const captains = {}, capPid = {};
+    for (const team of [0, 1]) {
+      const cands = [...this.clients.values()].filter(c => c.inLocker && c.ws && c.team === team).map(c => c.pid);
+      const pid = LK.pickWinner(L.votes[team], cands, Math.random);
+      if (pid !== null) { captains[team] = 'p' + pid; capPid[team] = pid; }
+    }
+    const mode = LK.pickWinner(L.modeVotes, L.choices, Math.random, L.def);
+    for (const c of this.lockerHumans()) {
+      sendJson(c.ws, { t: 'lkend', captain: capPid[c.team] === undefined ? null : capPid[c.team], mode });
+    }
+    log(`room ${this.code}: captains ${JSON.stringify(capPid)}, mode ${mode}`);
+    // Let everybody watch the board for a moment, then kick off.
+    this.revealTimer = setTimeout(() => {
+      this.revealTimer = null;
+      if (this.state === 'locker') this.startMatch(mode, captains);
+    }, LK.TIME.reveal * 1000 + 300);
+  }
+
+  // ── Match ────────────────────────────────────────────────
+  startMatch(mode, captains) {
+    const players = [...this.clients.values()].filter(c => c.ws && c.inLocker);
+    for (const c of this.clients.values()) c.inLocker = false;
+    this.locker = null;
+    if (!players.length) { this.state = 'lobby'; return this.backToLobby(); }
     // The server spins the wheel: which pitch (and for the 1º campo, the
     // renovated or the old one) and what time of day.
     this.match = Engine.createMatch({
       humans: players.map(c => ({ key: 'p' + c.pid, name: c.name, charId: c.charId, team: c.team })),
       halfDuration: this.opts.halfDuration,
       botSkill: this.opts.botSkill,
-      mode: this.opts.mode,
+      mode,
       fillBots: this.opts.fillBots,
+      captains,
       venue: Maps.pickVenue(Math.random)
     });
     this.info = Engine.matchInfo(this.match);
@@ -252,8 +385,7 @@ class Room {
     this.acc = 0;
     this.timer = setInterval(() => this.tick(), 1000 / 60);
     this.broadcastLobby();
-    log(`room ${this.code}: ${this.opts.mode} at ${Maps.venueName(this.info.venue)} (${players.length} human${players.length > 1 ? 's' : ''})`);
-    return null;
+    log(`room ${this.code}: ${mode} at ${Maps.venueName(this.info.venue)} (${players.length} human${players.length > 1 ? 's' : ''})`);
   }
 
   tick() {
@@ -318,11 +450,12 @@ class Room {
     clearInterval(this.timer);
     this.timer = null;
     this.match = null;
+    this.locker = null;
     this.state = 'lobby';
     // People who left during the match are gone now.
     for (const c of [...this.clients.values()]) {
       if (!c.ws) this.clients.delete(c.pid);
-      else { c.playerId = null; c.ready = false; }
+      else { c.playerId = null; c.ready = false; c.inLocker = false; }
     }
     if (!this.clients.has(this.hostPid)) {
       const next = this.clients.values().next().value;
@@ -335,6 +468,7 @@ class Room {
   close() {
     clearInterval(this.timer);
     this.timer = null;
+    clearTimeout(this.revealTimer);
     for (const c of this.clients.values()) if (c.ws) sendJson(c.ws, { t: 'left', reason: 'Room closed' });
     rooms.delete(this.code);
     log(`room ${this.code}: closed`);
@@ -440,6 +574,8 @@ function handle(client, msg) {
         if (r.state === 'game' && old.playerId !== null) {
           r.toHuman(old);
           sendJson(old.ws, { t: 'start', roster: Engine.roster(r.match), you: old.playerId, opts: r.opts, code, info: r.info });
+        } else if (r.state === 'locker' && old.inLocker && r.locker && !r.locker.done) {
+          r.sendLocker(old);
         }
         r.broadcastLobby();
         return old;
@@ -510,6 +646,40 @@ function handle(client, msg) {
       if (notReady.length) return fail(client, `Waiting for ${notReady.map(c => c.name).join(', ')} to be ready`);
       const err = room.start();
       if (err) fail(client, err);
+      return;
+    }
+
+    // ── Locker room ──
+    case 'lk': {
+      // Where I'm standing: { x, z, yaw } (kept inside the walls)
+      const L = room.locker;
+      if (room.state !== 'locker' || !L || !client.inLocker) return;
+      const x = +msg.x, z = +msg.z, yaw = +msg.yaw;
+      if (![x, z, yaw].every(Number.isFinite)) return;
+      const p = LK.clampWalker(x, z);
+      L.pos.set(client.pid, [+p.x.toFixed(2), +p.z.toFixed(2), +Math.atan2(Math.sin(yaw), Math.cos(yaw)).toFixed(2)]);
+      return;
+    }
+    case 'vote': {
+      // Captain vote: a teammate (not yourself)
+      const L = room.locker;
+      if (room.state !== 'locker' || !L || L.done || !client.inLocker) return;
+      const cand = room.clients.get(msg.pid | 0);
+      if (!cand || cand === client || !cand.inLocker || cand.team !== client.team) return;
+      L.votes[client.team][client.pid] = { cand: cand.pid, t: Date.now() };
+      return;
+    }
+    case 'mvote': {
+      const L = room.locker;
+      if (room.state !== 'locker' || !L || L.done || !client.inLocker) return;
+      if (!L.choices.includes(msg.mode)) return;
+      L.modeVotes[client.pid] = { cand: msg.mode, t: Date.now() };
+      return;
+    }
+    case 'lkready': {
+      const L = room.locker;
+      if (room.state !== 'locker' || !L || L.done || !client.inLocker) return;
+      L.ready.add(client.pid);
       return;
     }
 

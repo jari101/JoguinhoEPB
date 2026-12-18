@@ -135,6 +135,8 @@ const Input = (function () {
   }
   function onMouseMove(e) {
     if (!locked && !(fallbackMouse && cb.isRunning && cb.isRunning())) return;
+    // Some browsers send one giant jump just after the mouse is captured: skip it.
+    if (Math.abs(e.movementX) > 350 || Math.abs(e.movementY) > 350) return;
     rotateCamera(e.movementX, e.movementY, 0.0022);
   }
 

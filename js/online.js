@@ -150,12 +150,13 @@ const Online = (function () {
     $('btn-online-start').disabled = !inLobby || waiting.length > 0;
 
     let status;
-    if (!inLobby) status = me.playing ? 'The match is finishing…' : 'A match is being played — you will join the next one.';
+    if (L.state === 'locker') status = me.playing ? 'Your team is in the locker room…' : 'The teams are in the locker room — you will join the next match.';
+    else if (!inLobby) status = me.playing ? 'The match is finishing…' : 'A match is being played — you will join the next one.';
     else if (isHost) status = waiting.length ? `Waiting for ${waiting.map(p => p.name).join(', ')} to press Ready` : 'Everyone is ready — start when you like! Empty places are filled with bots.';
     else status = me.ready ? 'Waiting for the host to start…' : 'Choose your player, then press Ready.';
     if (inLobby) {
       status = `${gm.name} · ${gm.desc}. ` + status;
-      if (over > 0) status += ` (${over} player${over > 1 ? 's' : ''} won't fit in ${gm.name}: choose a bigger game or they watch.)`;
+      if (over > 0) status += ` (Too many players for ${gm.name}: the locker room vote will offer bigger games.)`;
     }
     $('lobby-status').textContent = status;
 
@@ -223,6 +224,15 @@ const Online = (function () {
     if (picking) UI.showBanner(m.msg, 1800);
     message(m.msg, 'error');
   });
+  // The locker room before the match (captain vote and game mode)
+  Net.on('locker', m => {
+    if (picking) endPick();
+    if (m.you === null || m.you === undefined) { message('The teams are in the locker room — you can play the next match.'); return; }
+    message('');
+    Game.startLocker(m);
+  });
+  Net.on('lk', m => Locker.state(m));
+  Net.on('lkend', m => Locker.reveal(m));
   Net.on('start', m => {
     if (picking) endPick();
     if (m.you === null || m.you === undefined) { message('The teams are full — you can play the next match.'); return; }

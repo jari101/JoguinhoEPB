@@ -141,7 +141,7 @@
             <button class="btn btn-ghost btn-ready" id="btn-ready">Ready</button>
           </div>
           <div class="lobby-host" id="lobby-host" hidden>
-            <label>Game
+            <label title="The game everybody gets if nobody votes in the locker room">Default game
               <select id="on-mode">
                 <option value="3v3">3 vs 3 · one net</option>
           <option value="5v5" selected>5 vs 5 · one net</option>
@@ -246,6 +246,20 @@
       </div>
       <button class="touch-pause" id="touch-pause-btn" aria-label="Pause">❚❚</button>
     </div>
+
+    <!-- Locker room (before the match): replaces the match HUD -->
+    <div class="locker-ui" id="locker-ui" hidden>
+      <div class="locker-top">
+        <div class="locker-title">LOCKER ROOM · <span id="locker-team">CAMELIAS</span></div>
+        <div class="locker-timer" id="locker-timer">0:30</div>
+        <div class="locker-hint" id="locker-hint"></div>
+      </div>
+      <i class="locker-cross" id="locker-cross" aria-hidden="true"></i>
+      <div class="locker-bottom">
+        <span class="locker-status" id="locker-status"></span>
+        <button class="btn btn-primary" id="btn-locker-ready">I'm ready</button>
+      </div>
+    </div>
   </section>
 
   <!-- ═══════════════════════ GAME OVER ═══════════════════════ -->
@@ -342,6 +356,7 @@
        js/ is everything that only the browser needs. -->
   <script src="shared/constants.js"></script>
   <script src="shared/maps.js"></script>
+  <script src="shared/locker.js"></script>
   <script src="shared/characters.js"></script>
   <script src="shared/abilities.js"></script>
   <script src="shared/engine.js"></script>
@@ -349,6 +364,7 @@
   <script src="js/humans.js"></script>
   <script src="js/venue.js"></script>
   <script src="js/render3d.js"></script>
+  <script src="js/locker.js"></script>
   <script src="js/input.js"></script>
   <script src="js/ui.js"></script>
   <script src="js/net.js"></script>

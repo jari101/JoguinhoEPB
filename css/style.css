@@ -718,6 +718,36 @@ body.online-pick #match-options { display: none; }
 .help-cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 1.4rem; }
 .help-cols dl { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 0.9rem; font-size: 0.85rem; }
 .help-cols dt { font-weight: 800; color: var(--gold-hi); white-space: nowrap; }
+/* ── LOCKER ROOM ─────────────────────────────────────────── */
+body.in-locker .hud-top, body.in-locker .hud-bottom, body.in-locker .minimap, body.in-locker .feed,
+body.in-locker .crosshair, body.in-locker .hint, body.in-locker .lock-msg, body.in-locker .touch-btns,
+body.in-locker .touch-pause { display: none !important; }
+.locker-ui { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+.locker-top {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+.locker-title {
+  padding: 0.35rem 1rem; border-radius: 999px;
+  background: rgba(5, 8, 22, 0.78); border: 1px solid var(--line-strong);
+  font-size: 0.78rem; font-weight: 800; letter-spacing: 0.18em;
+}
+.locker-timer { font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.locker-hint { max-width: min(640px, 92vw); text-align: center; font-size: 0.86rem; color: rgba(234, 240, 255, 0.9); }
+.locker-cross {
+  position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px;
+  border-radius: 50%; background: rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+  opacity: 0; transition: transform 0.12s ease, background 0.12s ease;
+}
+.locker-cross.on { opacity: 1; }
+.locker-cross.hot { background: var(--gold); transform: scale(1.8); }
+.locker-bottom {
+  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 0.9rem; pointer-events: auto;
+}
+.locker-status { font-size: 0.85rem; color: var(--text-dim); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); }
+
 .help-rules { margin-top: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--line); font-size: 0.84rem; color: var(--text-dim); line-height: 1.45; }
 .help-rules h3 { font-size: 0.8rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text); margin-bottom: 0.35rem; }
 .help-rules b { color: var(--gold-hi); }

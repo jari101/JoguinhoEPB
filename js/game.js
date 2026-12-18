@@ -57,11 +57,47 @@ const Game = (function () {
     localId = me.id;
     roster = Engine.roster(match);
     snap = Engine.snapshot(match);
-    beginSession(roster[localId]);
+    // First a short visit to the locker room (you're the captain), then kick-off.
+    const s = ++session;
+    active = true;
+    UI.showScreen('game');
+    requestAnimationFrame(() => {
+      if (s !== session) return;
+      Locker.open({
+        team: roster[localId].team, solo: true, duration: Shared.Locker.TIME.solo,
+        people: roster.filter(p => p.team === roster[localId].team).map(p => ({
+          id: p.id, name: p.name, charId: p.charId, role: p.role, human: p.human, isMe: p.id === localId
+        })),
+        modes: null, send: null,
+        onDone: () => { if (s !== session) return; Locker.close(); beginSession(roster[localId]); }
+      });
+    });
+  }
+
+  // Online: the server opened the locker room (m = { team, you, people, bots, left, choices, def })
+  function startLocker(m) {
+    if (active) stop();
+    mode = 'online';
+    match = null;
+    info = null;
+    active = true;
+    const s = ++session;
+    UI.showScreen('game');
+    requestAnimationFrame(() => {
+      if (s !== session) return;
+      Locker.open({
+        team: m.team, solo: false, duration: m.left,
+        people: m.people.map(p => ({ ...p, isMe: p.id === m.you }))
+          .concat((m.bots || []).map((charId, i) => ({ id: 'bot' + i, name: 'Bot', charId, human: false }))),
+        modes: m.choices ? { choices: m.choices, def: m.def } : null,
+        send: msg => Net.send(msg)
+      });
+    });
   }
 
   // m = the server's start message { roster, you, opts, code, info }
   function startOnline(m) {
+    if (Locker.isOpen) Locker.close();
     if (active) stop();
     mode = 'online';
     match = null;
@@ -112,6 +148,7 @@ const Game = (function () {
   }
 
   function stop() {
+    if (Locker.isOpen) Locker.close();
     running = false;
     paused = false;
     active = false;
@@ -309,9 +346,10 @@ const Game = (function () {
     if (Input.isTouchDevice()) document.body.classList.add('touch');
 
     Input.init($('game-canvas-container'), {
-      isRunning: () => running && !paused,
-      onPause: pause,
-      onHelp: () => { pause(); UI.overlay('help-overlay', true); },
+      // The locker room also uses the mouse and keys (but has no pause menu)
+      isRunning: () => (running && !paused) || Locker.isOpen,
+      onPause: () => { if (!Locker.isOpen) pause(); },
+      onHelp: () => { if (Locker.isOpen) return; pause(); UI.overlay('help-overlay', true); },
       onView: mode => UI.showBanner(mode === 'first' ? '1ST PERSON' : '3RD PERSON', 700)
     });
 
@@ -366,9 +404,11 @@ const Game = (function () {
       if (wasOnline) { Online.leave(); Online.open(); } else UI.showScreen('menu');
     });
     on('lock-msg', () => Input.requestLock());
+    on('btn-locker-ready', () => Locker.ready());
     $('touch-pause-btn').addEventListener('touchstart', e => { e.preventDefault(); paused ? resume() : pause(); }, { passive: false });
 
     window.addEventListener('keydown', e => {
+      if (Locker.isOpen && (e.code === 'Enter' || e.code === 'NumpadEnter')) { Locker.ready(); return; }
       if (e.code === 'Escape' && paused) {
         if ($('settings-overlay').classList.contains('show')) UI.overlay('settings-overlay', false);
         else if ($('help-overlay').classList.contains('show')) UI.overlay('help-overlay', false);
@@ -383,7 +423,7 @@ const Game = (function () {
   window.addEventListener('load', boot);
 
   return {
-    startOffline, startOnline, stop, pause, resume,
+    startOffline, startOnline, startLocker, stop, pause, resume,
     get isOnline() { return active && mode === 'online'; },
     get match() { return match; },
     get info() { return info; },
