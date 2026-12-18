@@ -45,6 +45,31 @@
       <aside class="detail" id="detail-panel"></aside>
     </div>
     <footer class="match-options" id="match-options">
+      <label>Game
+        <select id="opt-mode">
+          <option value="3v3">3 vs 3 · one net</option>
+          <option value="5v5" selected>5 vs 5 · one net</option>
+          <option value="7v7">7 vs 7 · full pitch</option>
+          <option value="7v7n">7 vs 7 · one net</option>
+          <option value="10v10">10 vs 10 · full pitch</option>
+        </select>
+      </label>
+      <label>Pitch
+        <select id="opt-venue">
+          <option value="random" selected>Random</option>
+          <option value="campo1/renovado">1º Campo · Renovado</option>
+          <option value="campo1/antigo">1º Campo · Antigo</option>
+          <option value="campo2/standard">2º Campo</option>
+        </select>
+      </label>
+      <label>Time
+        <select id="opt-time">
+          <option value="random" selected>Random</option>
+          <option value="day">Day</option>
+          <option value="sunset">Sunset</option>
+          <option value="night">Night</option>
+        </select>
+      </label>
       <label>Half length
         <select id="opt-half">
           <option value="180">3 min</option>
@@ -116,6 +141,16 @@
             <button class="btn btn-ghost btn-ready" id="btn-ready">Ready</button>
           </div>
           <div class="lobby-host" id="lobby-host" hidden>
+            <label>Game
+              <select id="on-mode">
+                <option value="3v3">3 vs 3 · one net</option>
+          <option value="5v5" selected>5 vs 5 · one net</option>
+          <option value="7v7">7 vs 7 · full pitch</option>
+          <option value="7v7n">7 vs 7 · one net</option>
+          <option value="10v10">10 vs 10 · full pitch</option>
+              </select>
+            </label>
+            <label class="check"><input type="checkbox" id="on-bots" checked> Fill empty places with bots</label>
             <label>Half length
               <select id="on-half">
                 <option value="180">3 min</option>
@@ -151,6 +186,8 @@
         <div class="sb-team away"><span>RIVALS</span><i class="sb-chip"></i></div>
       </div>
       <div class="sb-clock"><span id="timer-display">05:00</span><span id="half-label">1ST HALF</span></div>
+      <div class="venue-label" id="venue-label"></div>
+      <div class="onenet" id="onenet-status" hidden></div>
       <div class="net-info" id="net-info" hidden></div>
     </div>
 
@@ -283,6 +320,13 @@
           <dt>LB · RB</dt><dd>Special · Ultimate</dd>
         </dl>
       </div>
+      <div class="help-rules">
+        <h3>One-net games (3v3, 5v5, 7v7 one net)</h3>
+        <p>Both teams attack the same goal, which a neutral keeper defends. When your team wins the ball,
+          take it back past the <b>line</b> (the front of the big area, drawn across the whole pitch) before you shoot.
+          If the other team <b>steals</b> the ball, they have to go back first, and so do you if you steal it back.
+          A touch that doesn't win the ball doesn't count.</p>
+      </div>
       <button class="btn btn-primary" id="btn-help-close">Got it</button>
     </div>
   </div>
@@ -297,11 +341,13 @@
   <!-- Scripts: shared/ is the game itself (also used by the server),
        js/ is everything that only the browser needs. -->
   <script src="shared/constants.js"></script>
+  <script src="shared/maps.js"></script>
   <script src="shared/characters.js"></script>
   <script src="shared/abilities.js"></script>
   <script src="shared/engine.js"></script>
   <script src="js/audio.js"></script>
   <script src="js/humans.js"></script>
+  <script src="js/venue.js"></script>
   <script src="js/render3d.js"></script>
   <script src="js/input.js"></script>
   <script src="js/ui.js"></script>

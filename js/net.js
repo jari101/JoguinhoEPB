@@ -137,6 +137,9 @@ const Net = (function () {
     seq = 0; pending = []; sinceSend = 0; unsentDt = 0; queued = []; lastInput = null;
     pred = null; predOn = false; shown = null;
     off.x = off.y = off.z = 0;
+    // The pitch of this match, so our own moves stop at the same fences as on the server
+    const g = m.info || Shared.Maps.geometry('campo1', '5v5');
+    Object.assign(fakeMatch, { field: g.field, area: g.area, bounds: g.bounds, oneNet: g.oneNet });
     if (localId !== null) {
       const info = roster[localId];
       const ch = Engine.charById(info.charId);

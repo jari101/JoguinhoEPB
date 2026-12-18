@@ -37,11 +37,14 @@ const Humans = (function () {
     home:   { shirt: '#2d63ff', trim: '#ffffff', shorts: '#0d1640', socks: '#2d63ff', band: '#ffffff', num: '#ffffff', edge: '#0a1a66', pattern: 'pin' },
     away:   { shirt: '#d8322a', trim: '#16161c', shorts: '#16161c', socks: '#d8322a', band: '#16161c', num: '#ffffff', edge: '#4a0d0a', pattern: 'band' },
     homeGK: { shirt: '#ffc83d', trim: '#14161f', shorts: '#14161f', socks: '#ffc83d', band: '#14161f', num: '#14161f', edge: '#fff0b8', pattern: 'diag', gloves: '#f4f6ff', cuff: '#2d63ff' },
-    awayGK: { shirt: '#18b892', trim: '#0b2a22', shorts: '#0b2a22', socks: '#18b892', band: '#ffffff', num: '#ffffff', edge: '#0b2a22', pattern: 'diag', gloves: '#f4f6ff', cuff: '#d8322a' }
+    awayGK: { shirt: '#18b892', trim: '#0b2a22', shorts: '#0b2a22', socks: '#18b892', band: '#ffffff', num: '#ffffff', edge: '#0b2a22', pattern: 'diag', gloves: '#f4f6ff', cuff: '#d8322a' },
+    // The neutral keeper in one-net games: plays for nobody
+    keeper: { shirt: '#b8e23a', trim: '#14161f', shorts: '#14161f', socks: '#b8e23a', band: '#14161f', num: '#14161f', edge: '#e9ffb0', pattern: 'diag', gloves: '#f4f6ff', cuff: '#14161f' }
   };
-  const TEAM_RING = ['#2f6bff', '#e5392b'];
+  const TEAM_RING = ['#2f6bff', '#e5392b', '#b8e23a'];
 
   function kitFor(team, role) {
+    if (team === 2) return KITS.keeper;
     if (role === 'GK') return team === 0 ? KITS.homeGK : KITS.awayGK;
     return team === 0 ? KITS.home : KITS.away;
   }

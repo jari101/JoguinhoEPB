@@ -21,9 +21,9 @@
 
   const isNode = typeof module !== 'undefined' && module.exports;
   const S = isNode
-    ? Object.assign({}, require('./constants.js'), require('./characters.js'))
+    ? Object.assign({}, require('./constants.js'), require('./characters.js'), { Maps: require('./maps.js') })
     : root.Shared;
-  const { FIELD, PHYS, MATCH, FORMATION, CHARACTERS } = S;
+  const { PHYS, MATCH, CHARACTERS, Maps } = S;
 
   // Abilities are plugged in from shared/abilities.js (if loaded).
   let nodeHooks = null;
@@ -56,14 +56,18 @@
   const r2 = v => Math.round(v * 100) / 100;
   const r3 = v => Math.round(v * 1000) / 1000;
 
-  // Team 0 (home) attacks +x, team 1 attacks -x.
-  const attackDir = team => (team === 0 ? 1 : -1);
-  const ownGoalX = team => -attackDir(team) * FIELD.halfL;
-  const enemyGoalX = team => attackDir(team) * FIELD.halfL;
+  // Every match has its own pitch (m.field, m.area, m.bounds — see
+  // shared/maps.js), so these helpers all take the match first.
+  // Full pitch: team 0 (home) attacks +x, team 1 attacks -x.
+  // One net: teams 0 and 1 both attack the goal at +x, and the
+  // neutral keeper (team 2) defends it, facing -x.
+  const attackDir = (m, team) => (m.oneNet ? (team === 2 ? -1 : 1) : (team === 0 ? 1 : -1));
+  const ownGoalX = (m, team) => -attackDir(m, team) * m.field.halfL;
+  const enemyGoalX = (m, team) => attackDir(m, team) * m.field.halfL;
 
-  function inOwnBox(team, x, z, margin = 0) {
-    const gx = ownGoalX(team);
-    return Math.abs(x - gx) < FIELD.boxDepth + margin && Math.abs(z) < FIELD.boxWidth / 2 + margin;
+  function inOwnBox(m, team, x, z, margin = 0) {
+    const F = m.field, gx = ownGoalX(m, team);
+    return Math.abs(x - gx) < F.boxDepth + margin && Math.abs(z) < F.boxWidth / 2 + margin;
   }
 
   function charById(id) { return CHARACTERS.find(c => c.id === id) || null; }
@@ -97,6 +101,7 @@
       sx: 0, sy: 0, sz: 0,         // spin (radians/second around each axis)
       owner: null,                 // id of the player dribbling/holding it
       lastTouch: null,
+      inNet: 0,                    // ±1 once the ball went in between the posts at that end
       pickupBlock: { id: null, until: 0 },
       magnetTeam: null             // used by an ability (ball curves to goal)
     };
@@ -110,12 +115,11 @@
     };
   }
 
-  function makePlayer(id, team, slot, charId, human, botSpeed) {
+  function makePlayer(id, team, slot, role, charId, human, botSpeed, facing) {
     const ch = charById(charId);
-    const facing = team === 0 ? Math.PI / 2 : -Math.PI / 2;
     return {
       id, team, slot,
-      role: FORMATION[slot].role,           // the position on the pitch
+      role,                                 // the position on the pitch
       charId: ch ? ch.id : 0,
       name: ch ? ch.name : 'Bot',           // printed on the shirt
       nick: human ? human.name || ch.name : null, // the human's nickname
@@ -156,12 +160,30 @@
   }
 
   /**
-   * opts.humans: [{ key, name, charId, team }]
+   * opts.humans: [{ key, name, charId, team }]   (team 2 = the neutral keeper in one-net games)
    * opts.halfDuration: seconds per half
    * opts.botSkill: 0.85 (easy) .. 1.05 (hard)
+   * opts.venue: { map, variant, time }  (random if missing — see shared/maps.js)
+   * opts.mode: '3v3' | '5v5' | '7v7' | '7v7n' | '10v10'
+   * opts.fillBots: fill empty places with bots (default true). Keepers are always filled.
+   * opts.keepers: false = no keepers at all (only used by test tools)
    */
   function createMatch(opts = {}) {
+    const venue = Maps.cleanVenue(opts.venue || Maps.pickVenue());
+    const modeId = Maps.MODES[opts.mode] ? opts.mode : '5v5';
+    const geo = Maps.geometry(venue.map, modeId);
     const m = {
+      venue,
+      mode: modeId,
+      size: Maps.MODES[modeId].size,
+      oneNet: geo.oneNet,
+      field: geo.field,
+      area: geo.area,
+      bounds: geo.bounds,
+      formation: Maps.formation(modeId),
+      fillBots: opts.fillBots !== false,
+      poss: { team: null, cleared: false },   // one-net: who has the ball, and have they been back past the line?
+      restart: null,                          // the pending kick-in / corner / goal kick
       halfDuration: opts.halfDuration || MATCH.defaultHalf,
       half: 1,
       time: 0,
@@ -182,59 +204,96 @@
       _chaseTick: -1
     };
     m.time = m.halfDuration;
+    const F = m.field, form = m.formation, n = form.length;
 
     // 1) Put humans into the slot that matches their character's role.
-    const slots = [[null, null, null, null, null], [null, null, null, null, null]];
+    const slots = [new Array(n).fill(null), new Array(n).fill(null)];
+    let keeperHuman = null;
+    const order = ['ATK', 'MID', 'DEF', 'GK'];
     (opts.humans || []).forEach(h => {
+      if (h.team === 2 && m.oneNet && !keeperHuman) { keeperHuman = h; return; }
       const team = h.team === 1 ? 1 : 0;
       const ch = charById(h.charId);
       const want = ch ? ch.role : 'ATK';
-      let slot = FORMATION.findIndex((f, i) => f.role === want && !slots[team][i]);
-      if (slot < 0) slot = [4, 3, 1, 2, 0].find(i => !slots[team][i]);
-      if (slot === undefined || slot < 0) return; // team is full
+      let slot = form.findIndex((f, i) => f.role === want && !slots[team][i]);
+      // No free slot for that role: take the closest other role (outfield first)
+      for (const r of order) if (slot < 0) slot = form.findIndex((f, i) => f.role === r && !slots[team][i]);
+      if (slot < 0) return; // team is full
       slots[team][slot] = h;
     });
 
-    // 2) Everyone else is a bot, using a real character from the roster.
-    const used = new Set((opts.humans || []).map(h => h.charId));
+    // 2) Empty places get a bot with a real character (no repeats inside a team).
+    //    Keepers are always there, even when "fill with bots" is off.
     for (let team = 0; team < 2; team++) {
-      for (let slot = 0; slot < 5; slot++) {
+      const used = new Set(slots[team].filter(Boolean).map(h => h.charId));
+      for (let slot = 0; slot < n; slot++) {
         const h = slots[team][slot];
-        const id = team * 5 + slot;
-        const charId = h ? h.charId : pickBotChar(FORMATION[slot].role, used);
+        const role = form[slot].role;
+        if (!h) {
+          if (role === 'GK' ? opts.keepers === false : !m.fillBots) continue;
+        }
+        const charId = h ? h.charId : pickBotChar(role, used);
         used.add(charId);
-        m.players.push(makePlayer(id, team, slot, charId, h, m.botSkill));
+        m.players.push(makePlayer(m.players.length, team, slot, role, charId, h, m.botSkill, 0));
       }
     }
+    // 3) One-net games: a neutral keeper (team 2) guards the only goal.
+    if (m.oneNet && opts.keepers !== false) {
+      const charId = keeperHuman ? keeperHuman.charId : pickBotChar('GK', new Set());
+      m.players.push(makePlayer(m.players.length, 2, 0, 'GK', charId, keeperHuman, m.botSkill, 0));
+    }
+    m.scale = clamp(F.halfL / 22, 1, 2.3);   // AI distances were tuned on a 44 m pitch
 
     resetPositions(m, 0);
     return m;
   }
 
-  function formationPos(team, slot) {
-    const f = FORMATION[slot];
-    const d = attackDir(team);
-    return { x: f.x * FIELD.halfL * d, z: f.z * FIELD.halfW * d };
+  // Where a player stands at kick-off (and the base of the AI's positioning).
+  function formationPos(m, team, slot) {
+    const F = m.field;
+    if (team === 2) return { x: Maps.FORMATIONS.keeper.x * F.halfL, z: 0 };
+    const f = m.formation[slot] || { x: -0.3, z: 0 };
+    if (m.oneNet) return { x: f.x * F.halfL, z: f.z * F.halfW * (team === 1 ? -1 : 1) };
+    const d = attackDir(m, team);
+    return { x: f.x * F.halfL * d, z: f.z * F.halfW * d };
   }
 
-  function benchPos(p) {
-    return { x: (p.team === 0 ? -9 : 5) + p.slot * 0.9, z: -(FIELD.halfW + 1.8) };
+  // The bench (by the near touchline) where benched players wait.
+  function benchPos(m, p) {
+    const F = m.field;
+    return { x: (p.team === 0 ? -10 : p.team === 1 ? 4 : 15) + p.slot * 0.9, z: -(F.halfW + Math.min(2.5, F.runoffSide - 0.8)) };
   }
+
+  // Where the ball sits at kick-off: centre spot, or the top of the half in one-net games.
+  function kickoffSpot(m) { return m.oneNet ? { x: 3, z: 0 } : { x: 0, z: 0 }; }
 
   function resetPositions(m, kickoffTeam) {
     m.kickoffTeam = kickoffTeam;
+    const F = m.field;
     const b = m.ball;
     Object.assign(b, makeBall());
+    const ko = kickoffSpot(m);
+    b.x = ko.x; b.z = ko.z;
     m.lastShot = null;
     m.pendingPass = null;
+    m.restart = null;
+    m.poss = { team: null, cleared: false };
+    // The kick-off taker: the first attacker (or the most forward player) of that team.
+    const mates = m.players.filter(p => p.team === kickoffTeam && p.role !== 'GK');
+    const kicker = mates.find(p => p.role === 'ATK') || mates.find(p => p.role === 'MID') || mates[0] || null;
+    const keepOut = m.oneNet ? 8 : F.centerRadius + 0.6;   // opponents wait outside the circle
     m.players.forEach(p => {
-      const pos = formationPos(p.team, p.slot);
-      const d = attackDir(p.team);
-      if (p.role === 'ATK') {
-        pos.x = p.team === kickoffTeam ? -d * 0.6 : -d * (FIELD.centerRadius + 0.6);
-        pos.z = 0;
+      const pos = formationPos(m, p.team, p.slot);
+      const d = attackDir(m, p.team);
+      if (p === kicker) { pos.x = ko.x - d * 0.6; pos.z = ko.z; }
+      else if (p.team !== kickoffTeam && p.team !== 2) {
+        const dx = pos.x - ko.x, dz = pos.z - ko.z, dd = hyp(dx, dz);
+        if (dd < keepOut) {
+          const nx = dd > 0.01 ? dx / dd : -d, nz = dd > 0.01 ? dz / dd : 0;
+          pos.x = ko.x + nx * keepOut; pos.z = ko.z + nz * keepOut;
+        }
       }
-      if (p.sentOff > 0) Object.assign(pos, benchPos(p));
+      if (p.sentOff > 0) Object.assign(pos, benchPos(m, p));
       p.x = pos.x; p.z = pos.z; p.y = 0;
       p.vx = p.vy = p.vz = 0;
       p.onGround = true;
@@ -291,10 +350,13 @@
       updateBall(m, dt);
       if (m.phase === 'play') {
         checkGoal(m);
+        checkBounds(m);
+        updateOneNet(m);
         m.time -= dt;
         if (m.time <= 0 && m.phase === 'play') endHalf(m);
       }
     } else {
+      if (m.phase === 'out') updateBall(m, dt, true);   // the ball rolls on while play is stopped
       for (const p of m.players) {
         p.actions.length = 0;
         p.vx = p.vz = 0;
@@ -324,8 +386,8 @@
         p.sentOff -= dt;
         if (p.sentOff <= 0) {
           p.sentOff = 0;
-          const pos = formationPos(p.team, p.slot);
-          p.x = pos.x; p.z = clamp(pos.z, -FIELD.halfW + 1, FIELD.halfW - 1);
+          const pos = formationPos(m, p.team, p.slot);
+          p.x = pos.x; p.z = clamp(pos.z, -m.field.halfW + 1, m.field.halfW - 1);
           emit(m, { t: 'return', id: p.id });
         }
       }
@@ -341,6 +403,9 @@
       case 'freekick':
         m.phase = 'play';
         emit(m, { t: 'whistle' });
+        break;
+      case 'out':
+        placeRestart(m);
         break;
       case 'goal':
         resetPositions(m, m.kickoffTeam);
@@ -503,8 +568,8 @@
       // Aim where the receiver WILL be, not where they are.
       const d0 = hyp(target.x - b.x, target.z - b.z);
       const lead = Math.min(1.1, d0 / (lob ? 13 : 14)) * 0.85;
-      const tx = clamp(target.x + target.vx * lead, -FIELD.halfL + 0.5, FIELD.halfL - 0.5);
-      const tz = clamp(target.z + target.vz * lead, -FIELD.halfW + 0.5, FIELD.halfW - 0.5);
+      const tx = clamp(target.x + target.vx * lead, m.area.x0 + 0.5, m.area.x1 - 0.5);
+      const tz = clamp(target.z + target.vz * lead, -m.field.halfW + 0.5, m.field.halfW - 0.5);
       const d = hyp(tx - b.x, tz - b.z);
       yaw = yawOf(tx - b.x, tz - b.z);
       if (lob || p.holding) {
@@ -514,6 +579,11 @@
         elev = 0;
         speed = Math.sqrt(4.5 * 4.5 + 2 * (PHYS.rollDecel + PHYS.rollDamping * 7) * d);
       }
+    } else if (Number.isFinite(a.dist)) {
+      // Into space, at a chosen distance (bots: keeper throws, one-net knock-backs)
+      yaw = aim;
+      elev = lob ? 0.62 : 0;
+      speed = lob ? solveLob(a.dist * 0.85, elev) : Math.sqrt(4.5 * 4.5 + 2 * (PHYS.rollDecel + PHYS.rollDamping * 7) * a.dist);
     } else {
       yaw = aim;
       elev = lob ? 0.6 : 0;
@@ -590,7 +660,7 @@
   function jump(m, p, a) {
     if (!p.onGround || p.lock > 0 || p.state !== 'normal' || p.holding) return;
     const mv = hyp(p.input.mx, p.input.mz);
-    if (p.role === 'GK' && inOwnBox(p.team, p.x, p.z) && (a.dive || mv > 0.4)) {
+    if (p.role === 'GK' && inOwnBox(m, p.team, p.x, p.z) && (a.dive || mv > 0.4)) {
       // Goalkeeper dive in the direction you are moving.
       const dir = Number.isFinite(a.diveYaw) ? a.diveYaw : yawOf(p.input.mx, p.input.mz);
       const sp = PHYS.diveSpeed * Math.sqrt(statMult(p, 'reach'));
@@ -626,7 +696,7 @@
 
   function movePlayer(m, p, dt) {
     if (p.sentOff > 0) {
-      const bp = benchPos(p);
+      const bp = benchPos(m, p);
       p.x = bp.x; p.z = bp.z; p.y = 0; p.vx = p.vz = p.vy = 0;
       return;
     }
@@ -690,18 +760,22 @@
     }
     p.x += p.vx * dt;
     p.z += p.vz * dt;
-    clampPlayer(p);
+    clampPlayer(m, p);
   }
 
-  function clampPlayer(p) {
-    const r = PHYS.playerRadius;
-    p.x = clamp(p.x, -FIELD.halfL + r, FIELD.halfL - r);
-    p.z = clamp(p.z, -FIELD.halfW + r, FIELD.halfW - r);
+  // Players can run off the lines onto the run-off grass, but not
+  // through the fence, and not into the goal frames.
+  function clampPlayer(m, p) {
+    const F = m.field, B = m.bounds, r = PHYS.playerRadius;
+    const xMin = m.oneNet ? m.area.x0 - 6 : -B.x + r;   // one net: just a few steps over halfway
+    p.x = clamp(p.x, xMin, B.x - r);
+    p.z = clamp(p.z, -B.z + r, B.z - r);
+    if (Math.abs(p.z) < F.goalWidth / 2 + r && Math.abs(p.x) > F.halfL - r) p.x = Math.sign(p.x) * (F.halfL - r);
     if (p.holding) {
       // A keeper holding the ball must stay in the box.
-      const gx = ownGoalX(p.team), d = attackDir(p.team);
-      p.x = d > 0 ? clamp(p.x, gx, gx + FIELD.boxDepth) : clamp(p.x, gx - FIELD.boxDepth, gx);
-      p.z = clamp(p.z, -FIELD.boxWidth / 2, FIELD.boxWidth / 2);
+      const gx = ownGoalX(m, p.team), d = attackDir(m, p.team);
+      p.x = d > 0 ? clamp(p.x, gx + 0.6, gx + F.boxDepth) : clamp(p.x, gx - F.boxDepth, gx - 0.6);
+      p.z = clamp(p.z, -F.boxWidth / 2, F.boxWidth / 2);
     }
   }
 
@@ -737,7 +811,7 @@
         }
       }
     }
-    for (const p of ps) if (p.sentOff <= 0) clampPlayer(p);
+    for (const p of ps) if (p.sentOff <= 0) clampPlayer(m, p);
   }
 
   // ============================================================
@@ -767,6 +841,7 @@
     b.vy = 0;
     b.sx = b.sy = b.sz = 0;
     touch(m, p);
+    onControl(m, p);
   }
 
   function poke(m, p, dir, speed) {
@@ -837,15 +912,16 @@
     b.owner = victim.id;
     b.y = PHYS.ballRadius;
     victim.stealImmune = 1.5;
+    onControl(m, victim);
     // Opponents must stand 4 m away.
     for (const p of m.players) {
       p.vx = p.vz = 0;
       if (p.team === victim.team || p.sentOff > 0) continue;
       const dx = p.x - victim.x, dz = p.z - victim.z, d = hyp(dx, dz);
       if (d < 4) {
-        const nx = d > 0.01 ? dx / d : -attackDir(victim.team), nz = d > 0.01 ? dz / d : 0;
+        const nx = d > 0.01 ? dx / d : -attackDir(m, victim.team), nz = d > 0.01 ? dz / d : 0;
         p.x = victim.x + nx * 4; p.z = victim.z + nz * 4;
-        clampPlayer(p);
+        clampPlayer(m, p);
       }
     }
   }
@@ -881,7 +957,7 @@
       b.z += (tz - b.z) * k;
       b.y = PHYS.ballRadius;
       b.vx = o.vx; b.vz = o.vz; b.vy = 0;
-      constrainOwnedBall(b);
+      constrainOwnedBall(m, b);
 
       // Opponents pressing you can win the ball.
       if (o.stealImmune <= 0) {
@@ -931,11 +1007,12 @@
     }
   }
 
-  // A dribbled ball can't go through walls (but can be walked into the goal).
-  function constrainOwnedBall(b) {
-    const r = PHYS.ballRadius;
-    b.z = clamp(b.z, -FIELD.halfW + r, FIELD.halfW - r);
-    if (Math.abs(b.z) > FIELD.goalWidth / 2 - r) b.x = clamp(b.x, -FIELD.halfL + r, FIELD.halfL - r);
+  // A dribbled ball can't go through the fence. (Dribbling it over a
+  // line is allowed — that's out of play, see checkBounds.)
+  function constrainOwnedBall(m, b) {
+    const r = PHYS.ballRadius, B = m.bounds;
+    b.x = clamp(b.x, -B.x + r, B.x - r);
+    b.z = clamp(b.z, -B.z + r, B.z - r);
   }
 
   function tryCatch(m, gk) {
@@ -943,7 +1020,7 @@
     const H = hooks();
     if (gk.state === 'slide') return;
     if (b.pickupBlock.id === gk.id && m.clock < b.pickupBlock.until) return;
-    if (!inOwnBox(gk.team, b.x, b.z, 0.5)) return;
+    if (!inOwnBox(m, gk.team, b.x, b.z, 0.5)) return;
     if (H.canCatch && H.canCatch(m, gk, api) === false) return;
 
     const diving = gk.state === 'dive';
@@ -964,11 +1041,12 @@
       b.vx = b.vy = b.vz = 0;
       b.sx = b.sy = b.sz = 0;
       touch(m, gk);
+      onControl(m, gk);
       if (wasShot) { emit(m, { t: 'save', id: gk.id, caught: true }); if (H.onSave) H.onSave(m, gk, api); }
       m.lastShot = null;
     } else {
       // Too hot to hold: parry it away from goal.
-      const away = attackDir(gk.team);
+      const away = attackDir(m, gk.team);
       b.vx = away * Math.abs(b.vx) * 0.35 + away * 2;
       b.vz = b.vz * 0.4 + gauss() * 3;
       b.vy = Math.abs(b.vy) * 0.3 + 2.5;
@@ -983,7 +1061,8 @@
   // ============================================================
   // BALL PHYSICS (gravity, bounce, drag, spin, walls, posts, nets)
   // ============================================================
-  function updateBall(m, dt) {
+  // noPlayers = true while play is stopped (the ball just rolls out)
+  function updateBall(m, dt, noPlayers) {
     const b = m.ball;
     if (b.owner !== null) return;
     const H = hooks();
@@ -1025,6 +1104,7 @@
       b.z += b.vz * h;
 
       collideWorld(m, b, prevX);
+      if (noPlayers) continue;
       collideBallPlayers(m);
       if (b.owner !== null) return; // a header/keeper took it
     }
@@ -1032,8 +1112,9 @@
 
   function collideWorld(m, b, prevX) {
     const r = PHYS.ballRadius;
-    const hl = FIELD.halfL, hw = FIELD.halfW;
-    const gw2 = FIELD.goalWidth / 2, gh = FIELD.goalHeight;
+    const F = m.field, B = m.bounds;
+    const hl = F.halfL;
+    const gw2 = F.goalWidth / 2, gh = F.goalHeight;
 
     // Ground bounce
     if (b.y < r) {
@@ -1047,21 +1128,22 @@
       } else b.vy = 0;
     }
 
-    // Side walls
-    if (b.z > hw - r) { b.z = hw - r; b.vz = -Math.abs(b.vz) * PHYS.wallBounce; wallHit(m, b); }
-    else if (b.z < -hw + r) { b.z = -hw + r; b.vz = Math.abs(b.vz) * PHYS.wallBounce; wallHit(m, b); }
+    // The fence around the whole ground (the lines are NOT walls any more:
+    // crossing one is "out of play", see checkBounds).
+    if (b.z > B.z - r) { b.z = B.z - r; b.vz = -Math.abs(b.vz) * PHYS.fenceBounce; wallHit(m, b); }
+    else if (b.z < -B.z + r) { b.z = -B.z + r; b.vz = Math.abs(b.vz) * PHYS.fenceBounce; wallHit(m, b); }
+    if (b.x > B.x - r) { b.x = B.x - r; b.vx = -Math.abs(b.vx) * PHYS.fenceBounce; wallHit(m, b); }
+    else if (b.x < -B.x + r) { b.x = -B.x + r; b.vx = Math.abs(b.vx) * PHYS.fenceBounce; wallHit(m, b); }
 
-    // End walls, goal mouths and nets
+    // Goal mouths and nets: a ball that crosses the goal line between the
+    // posts and under the bar is caught by the net.
     for (const s of [-1, 1]) {
-      if (s * b.x <= hl - r) continue;
-      const inMouth = Math.abs(b.z) < gw2 - r * 0.2 && b.y < gh - r * 0.2;
-      if (s * prevX > hl || inMouth) {
-        if (s * b.x > hl) netConstraints(b, s);
-      } else {
-        b.x = s * (hl - r);
-        b.vx = -s * Math.abs(b.vx) * PHYS.wallBounce;
-        wallHit(m, b);
+      if (s * b.x <= hl) { if (b.inNet === s) b.inNet = 0; continue; }
+      if (s * prevX <= hl) {
+        const inMouth = Math.abs(b.z) < gw2 - r * 0.2 && b.y < gh - r * 0.2;
+        b.inNet = inMouth ? s : 0;
       }
+      if (b.inNet === s) netConstraints(m, b, s);
     }
 
     // Posts and crossbars
@@ -1078,11 +1160,11 @@
   }
 
   // Inside the goal the net soaks up the ball's speed.
-  function netConstraints(b, s) {
-    const r = PHYS.ballRadius;
-    const hl = FIELD.halfL, gw2 = FIELD.goalWidth / 2, gh = FIELD.goalHeight;
-    if (s * b.x > hl + FIELD.goalDepth - r) {
-      b.x = s * (hl + FIELD.goalDepth - r);
+  function netConstraints(m, b, s) {
+    const r = PHYS.ballRadius, F = m.field;
+    const hl = F.halfL, gw2 = F.goalWidth / 2, gh = F.goalHeight;
+    if (s * b.x > hl + F.goalDepth - r) {
+      b.x = s * (hl + F.goalDepth - r);
       b.vx = -b.vx * 0.12; b.vy *= 0.6; b.vz *= 0.6;
     }
     if (Math.abs(b.z) > gw2 - r) {
@@ -1097,7 +1179,7 @@
 
   // Sphere vs. cylinder (post / crossbar) collision.
   function collideSegment(m, b, ax, ay, az, bx, by, bz) {
-    const rad = PHYS.ballRadius + FIELD.postRadius;
+    const rad = PHYS.ballRadius + m.field.postRadius;
     const vx = bx - ax, vy = by - ay, vz = bz - az;
     const len2 = vx * vx + vy * vy + vz * vz;
     const t = clamp(((b.x - ax) * vx + (b.y - ay) * vy + (b.z - az) * vz) / len2, 0, 1);
@@ -1160,14 +1242,16 @@
       yaw = p.input.aimYaw;
       elev = clamp((p.input.aimElev || 0.1) - 0.05, -0.35, 0.55);
     } else {
-      const gx = enemyGoalX(p.team);
-      if (Math.abs(gx - p.x) < 22) {
-        yaw = yawOf(gx - p.x, (Math.random() - 0.5) * FIELD.goalWidth * 0.8 - p.z);
+      const gx = enemyGoalX(m, p.team);
+      const canScore = !m.oneNet || p.team === 2 || (m.poss.team === p.team && m.poss.cleared);
+      if (Math.abs(gx - p.x) < 22 && canScore) {
+        yaw = yawOf(gx - p.x, (Math.random() - 0.5) * m.field.goalWidth * 0.8 - p.z);
         elev = -0.08;
         m.lastShot = { team: p.team, by: p.id, t: m.clock };
       } else {
-        yaw = yawOf(attackDir(p.team), -p.z * 0.03);
+        yaw = yawOf(m.oneNet && p.team !== 2 ? -1 : attackDir(m, p.team), -p.z * 0.03);
         elev = 0.35;
+        if (m.oneNet) power = Math.min(power, 10);   // a soft knock-down, not over the halfway line
       }
     }
     launchBall(m, p, yaw, elev, power, null, false);
@@ -1181,21 +1265,36 @@
   // GOALS
   // ============================================================
   function checkGoal(m) {
-    const b = m.ball;
+    const b = m.ball, F = m.field;
     const r = PHYS.ballRadius;
     for (const s of [-1, 1]) {
-      if (s * b.x > FIELD.halfL + r && Math.abs(b.z) < FIELD.goalWidth / 2 && b.y < FIELD.goalHeight) {
-        const team = s === 1 ? 0 : 1;
-        scoreGoal(m, team);
+      if (m.oneNet && s < 0) continue;           // one net: only the goal at +x is in play
+      if (s * b.x > F.halfL + r && Math.abs(b.z) < F.goalWidth / 2 && b.y < F.goalHeight) {
+        if (!m.oneNet) { scoreGoal(m, s === 1 ? 0 : 1); return; }
+        // One net: it only counts for the team in possession, and only
+        // after they took the ball back past the big area's line.
+        const t = m.poss.team;
+        if (t !== null && m.poss.cleared) scoreGoal(m, t, lastToucherOf(m, t));
+        else {
+          emit(m, { t: 'nogoal', team: t });
+          outOfPlay(m, 'keeper', 2, s * (F.halfL - 2.5), 0);
+        }
         return;
       }
     }
   }
 
-  function scoreGoal(m, team) {
+  // The last player of `team` to touch the ball (for one-net scorers).
+  function lastToucherOf(m, team) {
+    for (let i = m.touches.length - 1; i >= 0; i--) if (m.touches[i].team === team) return m.touches[i].id;
+    return null;
+  }
+
+  function scoreGoal(m, team, forcedScorer) {
     const H = hooks();
     m.score[team]++;
-    const last = m.touches[m.touches.length - 1];
+    let last = m.touches[m.touches.length - 1];
+    if (forcedScorer !== undefined && forcedScorer !== null) last = { id: forcedScorer, team };
     let scorer = last ? last.id : null;
     const ownGoal = last ? last.team !== team : false;
     // Assist = the teammate who touched it just before the scorer.
@@ -1217,6 +1316,161 @@
     for (const p of m.players) if (p.team === team && p.sentOff <= 0) { p.anim = 'celebrate'; p.animT = 0; }
     emit(m, { t: 'goal', team, scorer, assist, ownGoal, score: m.score.slice() });
     if (H.onGoal) H.onGoal(m, team, scorer, api);
+  }
+
+  // ============================================================
+  // OUT OF PLAY & RESTARTS (kick-ins, corners, goal kicks)
+  // ------------------------------------------------------------
+  // The real pitch has lines, not walls. When the whole ball is over
+  // a line, play stops for a moment (phase 'out'), then the right
+  // team restarts from the right spot (phase 'freekick').
+  // ============================================================
+  function lastTouchTeam(m) {
+    const t = m.touches[m.touches.length - 1];
+    return t ? t.team : null;
+  }
+  // The team that gets the ball when `t` put it out.
+  function otherTeam(m, t) {
+    if (t === 0 || t === 1) return 1 - t;
+    if (m.oneNet && m.poss.team !== null) return 1 - m.poss.team;
+    return Math.random() < 0.5 ? 0 : 1;
+  }
+
+  function checkBounds(m) {
+    if (m.phase !== 'play') return;
+    const b = m.ball, F = m.field, A = m.area, r = PHYS.ballRadius;
+    const lastTeam = lastTouchTeam(m);
+    // Over a touchline → kick-in
+    if (Math.abs(b.z) > F.halfW + r) {
+      return outOfPlay(m, 'kickin', otherTeam(m, lastTeam), clamp(b.x, A.x0 + 1, A.x1 - 1), Math.sign(b.z) * F.halfW);
+    }
+    // One net: over the halfway line → kick-in from that line
+    if (m.oneNet && b.x < A.x0 - r) {
+      return outOfPlay(m, 'kickin', otherTeam(m, lastTeam), A.x0, clamp(b.z, -F.halfW + 1, F.halfW - 1));
+    }
+    // Over a goal line, but not in the goal
+    for (const s of [-1, 1]) {
+      if (s * b.x <= F.halfL + r || b.inNet === s) continue;
+      if (m.oneNet) return outOfPlay(m, 'keeper', 2, s * (F.halfL - 2.5), 0);
+      const defending = s === 1 ? 1 : 0;           // whose goal is at this end
+      const side = b.z >= 0 ? 1 : -1;
+      if (lastTeam === defending) return outOfPlay(m, 'corner', 1 - defending, s * F.halfL, side * F.halfW);
+      return outOfPlay(m, 'goalkick', defending, s * (F.halfL - F.smallBoxDepth), side * F.smallBoxWidth * 0.25);
+    }
+  }
+
+  function outOfPlay(m, kind, team, x, z) {
+    const b = m.ball;
+    if (b.owner !== null) { m.players[b.owner].holding = false; b.owner = null; }
+    m.restart = { kind, team, x, z };
+    m.phase = 'out';
+    m.phaseTimer = MATCH.outPause;
+    m.pendingPass = null;
+    m.lastShot = null;
+    emit(m, { t: 'out', kind, team });
+  }
+
+  // Put the ball and the taker on the spot, and push opponents back.
+  function placeRestart(m) {
+    const R = m.restart;
+    m.restart = null;
+    m.phase = 'freekick';
+    m.phaseTimer = MATCH.restartPause;
+    if (!R) return;
+    const b = m.ball, F = m.field;
+    const onPitch = p => p.sentOff <= 0;
+    const team = m.players.filter(p => p.team === R.team && onPitch(p));
+    // Who takes it? Keepers take goal kicks; otherwise the nearest outfield player.
+    let taker = null;
+    if (R.kind === 'goalkick' || R.kind === 'keeper') taker = team.find(p => p.role === 'GK') || null;
+    if (!taker) {
+      let bd = Infinity;
+      for (const p of team) {
+        if (p.role === 'GK' && team.length > 1) continue;
+        const d = hyp(p.x - R.x, p.z - R.z);
+        if (d < bd) { bd = d; taker = p; }
+      }
+    }
+    if (!taker) {   // that team has nobody on the pitch: give it to the other side
+      const o = m.players.find(p => onPitch(p) && p.team !== R.team && p.team !== 2);
+      if (!o) { resetPositions(m, m.kickoffTeam); m.phase = 'kickoff'; m.phaseTimer = MATCH.kickoffPause; return; }
+      taker = o;
+    }
+    // Direction into the pitch from the restart spot
+    let ix, iz;
+    if (R.kind === 'kickin') {
+      if (m.oneNet && R.x <= m.area.x0 + 0.01 && Math.abs(R.z) < F.halfW - 0.01) { ix = 1; iz = 0; }
+      else { ix = 0; iz = -Math.sign(R.z) || 1; }
+    } else {
+      const tx = Math.sign(R.x) * (F.halfL - F.penaltySpot);
+      const d = hyp(tx - R.x, -R.z) || 1;
+      ix = (tx - R.x) / d; iz = -R.z / d;
+      if (R.kind !== 'corner') { ix = Math.sign(ix) || -1; iz = 0; }
+    }
+    Object.assign(b, makeBall());
+    b.x = R.x; b.z = R.z;
+    taker.x = R.x - ix * 0.7; taker.z = R.z - iz * 0.7;
+    taker.vx = taker.vz = 0;
+    taker.facing = yawOf(ix, iz);
+    taker.state = 'normal'; taker.lock = 0;
+    if (R.kind === 'goalkick' || R.kind === 'keeper') {
+      if (taker.role === 'GK') {
+        taker.x = R.x; taker.z = R.z;
+        b.owner = taker.id; taker.holding = true; taker.holdT = 0;
+        touch(m, taker); onControl(m, taker);
+      } else giveBall(m, taker);
+    } else giveBall(m, taker);
+    taker.stealImmune = MATCH.restartPause + 1.2;
+    // Everyone else: goal kicks clear the penalty area, other restarts keep 5 m away.
+    const boxClear = R.kind === 'goalkick' || R.kind === 'keeper';
+    const gx = Math.sign(R.x) * F.halfL;
+    for (const p of m.players) {
+      if (p === taker || !onPitch(p)) continue;
+      p.vx = p.vz = 0;
+      if (boxClear) {
+        if (p.team === taker.team && !m.oneNet) continue;
+        if (Math.abs(p.x - gx) < F.boxDepth + 0.5 && Math.abs(p.z) < F.boxWidth / 2 + 0.5) {
+          p.x = gx - Math.sign(gx) * (F.boxDepth + 1 + Math.random() * 2);
+        }
+      } else if (p.team !== taker.team) {
+        const dx = p.x - b.x, dz = p.z - b.z, d = hyp(dx, dz);
+        if (d < MATCH.restartGap) {
+          const nx = d > 0.01 ? dx / d : ix, nz = d > 0.01 ? dz / d : iz;
+          p.x = b.x + nx * MATCH.restartGap; p.z = b.z + nz * MATCH.restartGap;
+        }
+      }
+      clampPlayer(m, p);
+    }
+    emit(m, { t: 'restart', kind: R.kind, team: R.team, id: taker.id });
+  }
+
+  // ── ONE-NET RULES ──────────────────────────────────────────
+  // Possession only changes when a player really takes CONTROL of the
+  // ball (a steal, a trap, a catch) — a touch or a block doesn't count.
+  // The team that wins it must take it back past the line before it can score.
+  function onControl(m, p) {
+    if (!m.oneNet) return;
+    if (p.team === 2) { m.poss.team = null; m.poss.cleared = false; return; }
+    if (m.poss.team !== p.team) {
+      m.poss.team = p.team;
+      m.poss.cleared = false;
+      // Won in front of the line? Then the team really has to go back (worth telling them).
+      m.poss.ahead = m.ball.x >= lineX(m) - 0.2;
+      emit(m, { t: 'poss', team: p.team, id: p.id });
+    }
+  }
+  // The "line" is the front of the big area (16.5 m from the goal line),
+  // carried across the whole pitch.
+  function lineX(m) { return m.field.halfL - m.field.boxDepth; }
+  function updateOneNet(m) {
+    if (!m.oneNet || m.phase !== 'play' || m.poss.team === null || m.poss.cleared) return;
+    const b = m.ball;
+    const o = b.owner !== null ? m.players[b.owner] : null;
+    if (!o || o.team !== m.poss.team) return;
+    if (b.x < lineX(m) - 0.2) {
+      m.poss.cleared = true;
+      emit(m, { t: 'cleared', team: o.team, id: o.id, ahead: !!m.poss.ahead });
+    }
   }
 
   // ============================================================
@@ -1258,40 +1512,79 @@
   }
 
   function supportSpot(m, p, owner) {
-    const d = attackDir(p.team);
-    const base = formationPos(p.team, p.slot);
+    if (m.oneNet) return supportSpotOneNet(m, p, owner);
+    const F = m.field, k = m.scale;
+    const d = attackDir(m, p.team);
+    const base = formationPos(m, p.team, p.slot);
     const b = m.ball;
     const teamHasBall = owner && owner.team === p.team;
     let x = base.x + b.x * 0.55;
     let z = base.z * 0.85 + b.z * 0.3;
     if (teamHasBall) {
-      x += d * ({ DEF: 3, MID: 6, ATK: 9 }[p.role] || 4);
-      if (p.role !== 'DEF') z += (b.z > 0 ? -1 : 1) * (p.role === 'ATK' ? 4 : 2.5);
+      x += d * ({ DEF: 3, MID: 6, ATK: 9 }[p.role] || 4) * k;
+      if (p.role !== 'DEF') z += (b.z > 0 ? -1 : 1) * (p.role === 'ATK' ? 4 : 2.5) * k;
     } else {
-      x -= d * 2.5;
+      x -= d * 2.5 * k;
       if (p.role === 'DEF') {
-        const goalSide = b.x - d * 3.5;
+        const goalSide = b.x - d * 3.5 * k;
         if (d * x > d * goalSide) x = goalSide;
         z = z * 0.6 + b.z * 0.25;
       }
     }
-    if (p.role === 'DEF') x = d > 0 ? Math.min(x, FIELD.halfL * 0.35) : Math.max(x, -FIELD.halfL * 0.35);
-    if (p.role === 'ATK') x = d > 0 ? Math.max(x, -FIELD.halfL * 0.3) : Math.min(x, FIELD.halfL * 0.3);
+    if (p.role === 'DEF') x = d > 0 ? Math.min(x, F.halfL * 0.35) : Math.max(x, -F.halfL * 0.35);
+    if (p.role === 'ATK') x = d > 0 ? Math.max(x, -F.halfL * 0.3) : Math.min(x, F.halfL * 0.3);
     z += Math.sin(m.clock * 0.5 + p.id * 1.7) * 0.8;
-    return { x: clamp(x, -FIELD.halfL + 2, FIELD.halfL - 2), z: clamp(z, -FIELD.halfW + 1.5, FIELD.halfW - 1.5) };
+    return { x: clamp(x, -F.halfL + 2, F.halfL - 2), z: clamp(z, -F.halfW + 1.5, F.halfW - 1.5) };
+  }
+
+  // One net: the team with the ball spreads out (outside the line until it
+  // has been cleared, then around the box); the other team marks goal-side.
+  function supportSpotOneNet(m, p, owner) {
+    const F = m.field, b = m.ball;
+    const gx = F.halfL, line = lineX(m);
+    const mine = m.poss.team === p.team;
+    const mates = m.players.filter(t => t.team === p.team && t.sentOff <= 0 && t.role !== 'GK');
+    const idx = Math.max(0, mates.indexOf(p)), n = Math.max(1, mates.length);
+    const lane = n > 1 ? idx / (n - 1) - 0.5 : 0;                 // -0.5 .. 0.5 across the pitch
+    const wob = Math.sin(m.clock * 0.6 + p.id * 1.9) * 1.2;
+    if (mine && owner && owner.team === p.team) {
+      if (!m.poss.cleared) {
+        // Offer a pass just past the line
+        return { x: clamp(line - 4 - (idx % 2) * 5 + wob, 3, line - 2), z: clamp(lane * F.width * 0.8 + wob, -F.halfW + 2, F.halfW - 2) };
+      }
+      // Cleared: attack the box
+      const depth = { ATK: 9, MID: 14, DEF: 19 }[p.role] || 13;
+      return { x: clamp(gx - depth + wob, line - 10, gx - 5), z: clamp(lane * F.boxWidth * 0.9 + wob, -F.halfW + 2, F.halfW - 2) };
+    }
+    // Defending (or loose ball): pick the opponent in my lane and stand between them and the goal.
+    const foes = m.players.filter(t => t.team !== p.team && t.team !== 2 && t.sentOff <= 0);
+    let mark = null, md = Infinity;
+    for (const f of foes) {
+      if (owner && f === owner) continue;
+      const dd = hyp(f.x - p.x, f.z - p.z) + Math.abs(f.z - lane * F.width * 0.7) * 0.3;
+      if (dd < md) { md = dd; mark = f; }
+    }
+    if (mark) {
+      const dx = gx - mark.x, dz = -mark.z, dd = hyp(dx, dz) || 1;
+      return { x: clamp(mark.x + (dx / dd) * 2.2, 3, gx - 3), z: clamp(mark.z + (dz / dd) * 2.2, -F.halfW + 1.5, F.halfW - 1.5) };
+    }
+    return { x: clamp((b.x + gx) / 2, 3, gx - 4), z: clamp(b.z * 0.5 + lane * 10, -F.halfW + 1.5, F.halfW - 1.5) };
   }
 
   function bestPassOption(m, p) {
-    const d = attackDir(p.team);
+    const d = attackDir(m, p.team);
+    const maxD = 30 * Math.min(1.5, m.scale);
+    // One net, not cleared yet: "progress" means getting AWAY from goal, past the line.
+    const back = m.oneNet && !(m.poss.team === p.team && m.poss.cleared);
     let best = null, bestScore = -Infinity;
     for (const t of m.players) {
       if (t.team !== p.team || t === p || t.sentOff > 0 || t.role === 'GK') continue;
       const dist = hyp(t.x - p.x, t.z - p.z);
-      if (dist < 4 || dist > 30) continue;
+      if (dist < 4 || dist > maxD) continue;
       let open = Infinity;
       for (const e of m.players) if (e.team !== p.team && e.sentOff <= 0) open = Math.min(open, hyp(e.x - t.x, e.z - t.z));
       if (open < 1.8) continue;
-      const progress = (t.x - p.x) * d;
+      const progress = back ? (t.x < lineX(m) ? 6 : -4) + (p.x - t.x) * 0.2 : (t.x - p.x) * d;
       const score = progress * 0.6 + Math.min(open, 6) * 1.2 + (laneOpen(m, p, t) ? 4 : -3) - dist * 0.1 + (t.human ? 3 : 0);
       if (score > bestScore) { bestScore = score; best = t; }
     }
@@ -1343,11 +1636,18 @@
     }
     // Volley/clear a bouncing ball that's in reach.
     if (!owner && b.y > 0.55 && canKick(m, p) && Math.random() < 0.5) {
-      const gx = enemyGoalX(p.team);
-      const near = Math.abs(gx - p.x) < 16;
+      const gx = enemyGoalX(m, p.team);
+      const near = Math.abs(gx - p.x) < 16 && !(m.oneNet && !(m.poss.team === p.team && m.poss.cleared));
+      if (m.oneNet && !near) {
+        // One net: don't blast it over the halfway line — knock it to a mate, or a short lob back.
+        const t = bestPassOption(m, p);
+        queueAction(m, p.id, { type: 'secondary', targetId: t ? t.id : null, lob: true, aimYaw: yawOf(-1, -p.z * 0.02),
+          dist: clamp(p.x - (lineX(m) - 6), 6, 20) });
+        return;
+      }
       queueAction(m, p.id, {
         type: 'primary', charge: near ? 0.8 : 0.6,
-        aimYaw: near ? yawOf(gx - p.x, -p.z) : yawOf(attackDir(p.team), -p.z * 0.05),
+        aimYaw: near ? yawOf(gx - p.x, -p.z) : yawOf(m.oneNet ? -1 : attackDir(m, p.team), -p.z * 0.05),
         aimElev: near ? 0.05 : 0.35
       });
     }
@@ -1355,10 +1655,13 @@
 
   function aiWithBall(m, p) {
     const inp = p.input;
-    const d = attackDir(p.team);
-    const gx = enemyGoalX(p.team);
+    const F = m.field;
+    const d = attackDir(m, p.team);
+    const gx = enemyGoalX(m, p.team);
     const toGX = gx - p.x, toGZ = -p.z;
     const distGoal = hyp(toGX, toGZ);
+    // One net: until we've been back past the line, we can't score.
+    const mustClear = m.oneNet && !(m.poss.team === p.team && m.poss.cleared);
 
     if (p.ai.t <= 0 || !p.ai.dribble) {
       p.ai.t = 0.12 + Math.random() * 0.1;
@@ -1374,10 +1677,10 @@
         return;
       }
       // Shoot when close enough with a decent angle.
-      if (distGoal < 17 * (0.9 + p.stats.shooting / 500) && Math.abs(toGZ) < distGoal * 0.85 && p.ai.withBallT > 0.25 && !p.flags.noShoot) {
+      if (!mustClear && distGoal < 17 * (0.9 + p.stats.shooting / 500) && Math.abs(toGZ) < distGoal * 0.85 && p.ai.withBallT > 0.25 && !p.flags.noShoot) {
         const gk = m.players.find(e => e.team !== p.team && e.role === 'GK' && e.sentOff <= 0);
         const side = gk ? (gk.z > p.z * 0.3 ? -1 : 1) : Math.random() < 0.5 ? -1 : 1;
-        const tz = side * (FIELD.goalWidth / 2 - 0.55) + gauss() * 0.3;
+        const tz = side * (F.goalWidth / 2 - 0.55) + gauss() * 0.3;
         queueAction(m, p.id, {
           type: 'primary',
           charge: clamp(0.45 + distGoal / 28 + Math.random() * 0.1, 0.4, 1),
@@ -1396,9 +1699,10 @@
           return;
         }
       }
-      // Otherwise dribble towards goal, steering around defenders.
+      // Otherwise dribble towards goal (or back past the line), steering around defenders.
       let dx, dz;
-      if (distGoal > 14) { dx = d; dz = -p.z * 0.04; }
+      if (mustClear) { dx = -1; dz = -p.z * 0.02; }
+      else if (distGoal > 14) { dx = d; dz = -p.z * 0.04; }
       else { dx = toGX / distGoal; dz = toGZ / distGoal; }
       let n = hyp(dx, dz); dx /= n; dz /= n;
       for (const e of m.players) {
@@ -1410,7 +1714,9 @@
         const w = ((5 - ed) / 5) * 1.4;
         dx += px * w; dz += pz * w;
       }
-      if (Math.abs(p.z) > FIELD.halfW - 3) dz -= Math.sign(p.z) * 0.6;
+      if (Math.abs(p.z) > F.halfW - 3) dz -= Math.sign(p.z) * 0.9;
+      if (!m.oneNet && Math.abs(p.x) > F.halfL - 3 && Math.abs(p.z) > F.goalWidth) dx -= Math.sign(p.x) * 0.9;
+      if (m.oneNet && p.x < m.area.x0 + 3) dx += 0.9;
       n = hyp(dx, dz) || 1;
       p.ai.dribble = { x: dx / n, z: dz / n };
       p.ai.sprint = press > 4 && p.stamina > 35;
@@ -1423,19 +1729,25 @@
   function aiKeeperHolding(m, p) {
     const inp = p.input;
     inp.mx = inp.mz = 0;
-    p.facing = turnToward(p.facing, yawOf(attackDir(p.team), 0), 0.2);
+    p.facing = turnToward(p.facing, yawOf(attackDir(m, p.team), 0), 0.2);
     if (p.holdT > 1.0 + (p.id % 3) * 0.25) {
+      if (p.team === 2) {
+        // Neutral keeper: throw it out past the line for both teams to chase.
+        const to = lineX(m) - 4 + gauss() * 2;          // land it a few metres past the line
+        queueAction(m, p.id, { type: 'secondary', lob: true, aimYaw: yawOf(-1, gauss() * 0.3), dist: clamp(p.x - to, 8, 30) });
+        return;
+      }
       const t = bestPassOption(m, p);
       if (t && hyp(t.x - p.x, t.z - p.z) < 24) queueAction(m, p.id, { type: 'secondary', targetId: t.id, lob: hyp(t.x - p.x, t.z - p.z) > 12 });
-      else queueAction(m, p.id, { type: 'primary', charge: 0.75, aimYaw: yawOf(attackDir(p.team), gauss() * 0.3), aimElev: 0.55 });
+      else queueAction(m, p.id, { type: 'primary', charge: 0.75, aimYaw: yawOf(attackDir(m, p.team), gauss() * 0.3), aimElev: 0.55 });
     }
   }
 
   function aiKeeper(m, p) {
     const b = m.ball;
-    const d = attackDir(p.team);
-    const gx = ownGoalX(p.team);
-    const gw2 = FIELD.goalWidth / 2;
+    const d = attackDir(m, p.team);
+    const gx = ownGoalX(m, p.team);
+    const gw2 = m.field.goalWidth / 2;
     const bx = b.x - gx, bz = b.z;
     const dist = hyp(bx, bz) || 1;
     const off = clamp(1.0 + (dist - 5) * 0.08, 0.8, 3.0);
@@ -1451,7 +1763,7 @@
       if (tLine > 0 && tLine < 1.4) {
         const zc = b.z + b.vz * tLine;
         const yc = b.y + b.vy * tLine - 0.5 * PHYS.gravity * tLine * tLine;
-        if (Math.abs(zc) < gw2 + 0.6 && yc < FIELD.goalHeight + 0.5) {
+        if (Math.abs(zc) < gw2 + 0.6 && yc < m.field.goalHeight + 0.5) {
           tx = gx + d * 0.6;
           tz = clamp(zc, -gw2, gw2);
           p.ai.sprint = true;
@@ -1473,7 +1785,7 @@
 
     // Rush out for a loose ball in the box if nobody is closer.
     const owner = b.owner !== null ? m.players[b.owner] : null;
-    if ((!owner || owner.team !== p.team) && inOwnBox(p.team, b.x, b.z) && hyp(b.vx, b.vz) < 10) {
+    if ((!owner || owner.team !== p.team) && inOwnBox(m, p.team, b.x, b.z) && hyp(b.vx, b.vz) < 10) {
       const myD = hyp(b.x - p.x, b.z - p.z);
       let closest = true;
       for (const o of m.players) if (o !== p && o.sentOff <= 0 && hyp(b.x - o.x, b.z - o.z) < myD - 0.5) { closest = false; break; }
@@ -1526,6 +1838,7 @@
       half: m.half,
       halfDuration: m.halfDuration,
       score: m.score.slice(),
+      poss: m.oneNet ? [m.poss.team, m.poss.cleared ? 1 : 0] : null,
       ball: {
         x: r3(b.x), y: r3(b.y), z: r3(b.z),
         vx: r2(b.vx), vy: r2(b.vy), vz: r2(b.vz),
@@ -1562,6 +1875,15 @@
     };
   }
 
+  // What a client needs to know once per match: the venue, the mode and the pitch.
+  function matchInfo(m) {
+    return {
+      venue: Object.assign({}, m.venue), mode: m.mode, size: m.size, oneNet: m.oneNet,
+      fillBots: m.fillBots, field: Object.assign({}, m.field),
+      area: Object.assign({}, m.area), bounds: Object.assign({}, m.bounds)
+    };
+  }
+
   function drainEvents(m) {
     const ev = m.events;
     m.events = [];
@@ -1569,11 +1891,11 @@
   }
 
   const api = {
-    createMatch, step, setInput, queueAction, snapshot, roster, drainEvents,
+    createMatch, step, setInput, queueAction, snapshot, roster, drainEvents, matchInfo,
     playerByKey, movePlayer, runSpeed, statMult, addBuff, emit, foul, giveBall,
     poke, launchBall, resetPositions, formationPos, benchPos, canKick, tackle, pass,
     attackDir, ownGoalX, enemyGoalX, inOwnBox, yawOf, wrapAngle, clamp, gauss, charById,
-    laneOpen, findPassTarget
+    laneOpen, findPassTarget, onControl
   };
 
   if (isNode) module.exports = api;

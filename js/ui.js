@@ -7,8 +7,9 @@
 // ============================================================
 const UI = (function () {
   'use strict';
-  const { CHARACTERS, ROLES, FIELD } = Shared;
+  const { CHARACTERS, ROLES, Maps } = Shared;
   const $ = id => document.getElementById(id);
+  let MI = null;            // this match's info: venue, mode and pitch (Engine.matchInfo)
   let selectedCharId = null;
   let onCharSelected = null;
   let portraitFor = null;   // set by phase 3 (3D portraits)
@@ -140,7 +141,18 @@ const UI = (function () {
     $('ultimate-name').textContent = c.abilities.ultimate.name;
     $('feed').innerHTML = '';
     lastScore = [0, 0];
+    lastPoss = '';
   }
+
+  // The venue and mode of this match (shown under the clock)
+  function setMatch(info, myTeam) {
+    MI = info;
+    myTeamNow = myTeam;
+    const mode = Maps.MODES[info.mode];
+    $('venue-label').textContent = `${Maps.venueName(info.venue)} · ${mode ? mode.name : ''}`;
+    $('onenet-status').hidden = !info.oneNet;
+  }
+  let myTeamNow = 0;
 
   function fmtTime(t) {
     t = Math.max(0, Math.ceil(t));
@@ -148,7 +160,25 @@ const UI = (function () {
   }
 
   let lastScore = [0, 0];
+  let lastPoss = '';
   const PHASE_LABEL = { halftime: 'HALF TIME', fulltime: 'FULL TIME' };
+  const TEAM_LABEL = ['CAMELIAS', 'RIVALS'];
+
+  // One net: who has the ball, and can they score yet?
+  function updatePoss(snap) {
+    if (!snap.poss) return;
+    const [team, cleared] = snap.poss;
+    const key = team + ':' + cleared;
+    if (key === lastPoss) return;
+    lastPoss = key;
+    const el = $('onenet-status');
+    el.className = 'onenet' + (team === null ? ' keeper' : (team === 0 ? ' home' : ' away') + (cleared ? ' cleared' : ' mustclear'));
+    if (team === null) el.textContent = "Keeper's ball";
+    else {
+      const who = team === myTeamNow ? 'YOU' : TEAM_LABEL[team];
+      el.textContent = cleared ? `${who} can score ✓` : `${who}: back past the line ↩`;
+    }
+  }
 
   function updateHud(snap, me, extra = {}) {
     $('timer-display').textContent = fmtTime(snap.time);
@@ -161,6 +191,7 @@ const UI = (function () {
       }
     });
     lastScore = snap.score.slice();
+    updatePoss(snap);
 
     // Crosshair + shot power ring
     const ch = $('crosshair');
@@ -201,27 +232,42 @@ const UI = (function () {
   }
 
   // ── MINIMAP ──────────────────────────────────────────────
+  // Shows the whole pitch, or only the half in play in one-net games.
   function drawMinimap(snap, roster, localId, camYaw) {
     const cv = $('minimap');
-    if (!cv || !snap) return;
+    if (!cv || !snap || !MI) return;
+    const F = MI.field;
     const g = cv.getContext('2d');
     const W = cv.width, H = cv.height, pad = 8;
-    const sx = (W - pad * 2) / FIELD.length, sz = (H - pad * 2) / FIELD.width;
-    const X = x => pad + (x + FIELD.halfL) * sx;
-    const Y = z => pad + (z + FIELD.halfW) * sz;
+    const x0 = MI.oneNet ? MI.area.x0 : -F.halfL, x1 = F.halfL;
+    const k = Math.min((W - pad * 2) / (x1 - x0), (H - pad * 2) / F.width);   // keep the real shape
+    const ox = (W - (x1 - x0) * k) / 2, oy = (H - F.width * k) / 2;
+    const X = x => ox + (x - x0) * k;
+    const Y = z => oy + (z + F.halfW) * k;
     g.clearRect(0, 0, W, H);
     g.fillStyle = 'rgba(29,107,51,0.55)';
-    g.fillRect(pad, pad, W - pad * 2, H - pad * 2);
+    g.fillRect(X(x0), Y(-F.halfW), (x1 - x0) * k, F.width * k);
     g.strokeStyle = 'rgba(255,255,255,0.45)';
     g.lineWidth = 1;
-    g.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
-    g.beginPath(); g.moveTo(X(0), pad); g.lineTo(X(0), H - pad); g.stroke();
-    g.beginPath(); g.arc(X(0), Y(0), FIELD.centerRadius * sx, 0, Math.PI * 2); g.stroke();
-    for (const s of [-1, 1]) {
-      const x0 = s < 0 ? X(-FIELD.halfL) : X(FIELD.halfL - FIELD.boxDepth);
-      g.strokeRect(x0, Y(-FIELD.boxWidth / 2), FIELD.boxDepth * sx, FIELD.boxWidth * sz);
+    g.strokeRect(X(x0), Y(-F.halfW), (x1 - x0) * k, F.width * k);
+    if (!MI.oneNet) {
+      g.beginPath(); g.moveTo(X(0), Y(-F.halfW)); g.lineTo(X(0), Y(F.halfW)); g.stroke();
+      g.beginPath(); g.arc(X(0), Y(0), F.centerRadius * k, 0, Math.PI * 2); g.stroke();
+    }
+    for (const s of MI.oneNet ? [1] : [-1, 1]) {
+      const bx = s < 0 ? X(-F.halfL) : X(F.halfL - F.boxDepth);
+      g.strokeRect(bx, Y(-F.boxWidth / 2), F.boxDepth * k, F.boxWidth * k);
       g.fillStyle = '#fff';
-      g.fillRect(s < 0 ? X(-FIELD.halfL) - 3 : X(FIELD.halfL), Y(-FIELD.goalWidth / 2), 3, FIELD.goalWidth * sz);
+      g.fillRect(s < 0 ? X(-F.halfL) - 3 : X(F.halfL), Y(-F.goalWidth / 2), 3, F.goalWidth * k);
+    }
+    if (MI.oneNet) {
+      // "The line": you must bring the ball back past it before you can score
+      const lx = X(F.halfL - F.boxDepth);
+      g.save();
+      g.setLineDash([4, 3]);
+      g.strokeStyle = snap.poss && snap.poss[1] ? 'rgba(120,255,160,0.8)' : 'rgba(255,200,61,0.85)';
+      g.beginPath(); g.moveTo(lx, Y(-F.halfW)); g.lineTo(lx, Y(F.halfW)); g.stroke();
+      g.restore();
     }
     snap.players.forEach(p => {
       const info = roster[p.id];
@@ -231,7 +277,7 @@ const UI = (function () {
       const me = p.id === localId;
       g.beginPath();
       g.arc(X(p.x), Y(p.z), me ? 5 : 3.6, 0, Math.PI * 2);
-      g.fillStyle = me ? '#ffc83d' : info.team === 0 ? '#5b8cff' : '#ff5a4a';
+      g.fillStyle = me ? '#ffc83d' : info.team === 0 ? '#5b8cff' : info.team === 1 ? '#ff5a4a' : '#b8e23a';
       g.fill();
       if (info.human && !me) { g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke(); }
       if (me) {
@@ -319,7 +365,7 @@ const UI = (function () {
   }
 
   return {
-    showScreen, overlay, buildCharGrid, selectChar, refreshDetail, setupHud, updateHud,
+    showScreen, overlay, buildCharGrid, selectChar, refreshDetail, setupHud, updateHud, setMatch,
     drawMinimap, feed, showBanner, showGoal, showResult, fmtTime, bindSettings, setTaken,
     onPreview: null,
     setPortraitProvider(fn) { portraitFor = fn; },

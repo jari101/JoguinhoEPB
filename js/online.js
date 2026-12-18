@@ -9,7 +9,7 @@
 // ============================================================
 const Online = (function () {
   'use strict';
-  const { CHARACTERS, ROLES } = Shared;
+  const { CHARACTERS, ROLES, Maps } = Shared;
   const $ = id => document.getElementById(id);
 
   let lobby = null;      // last lobby state from the server
@@ -115,15 +115,20 @@ const Online = (function () {
     const isHost = L.host === L.you;
     $('room-code').textContent = L.code;
 
+    const gm = Maps.MODES[L.opts.mode] || Maps.MODES['5v5'];
+    let over = 0;
     for (const team of [0, 1]) {
       const ul = $('team-' + team);
       ul.textContent = '';
       const list = L.players.filter(p => p.team === team);
       list.forEach(p => ul.appendChild(playerRow(p, L)));
-      for (let i = list.length; i < 5; i++) {
+      over = Math.max(over, list.length - gm.size);
+      for (let i = list.length; i < gm.size; i++) {
         const li = document.createElement('li');
         li.className = 'lobby-row bot';
-        li.textContent = 'Bot';
+        // On a full pitch the goal is always kept: a bot goes there if nobody does
+        const keeperBot = !gm.oneNet && i === list.length;
+        li.textContent = L.opts.fillBots ? 'Bot' : keeperBot ? 'Bot keeper' : 'Empty place';
         ul.appendChild(li);
       }
     }
@@ -139,6 +144,8 @@ const Online = (function () {
     $('lobby-host').hidden = !isHost;
     $('on-half').value = String(L.opts.halfDuration);
     $('on-diff').value = String(L.opts.botSkill);
+    $('on-mode').value = L.opts.mode;
+    $('on-bots').checked = !!L.opts.fillBots;
     const waiting = L.players.filter(p => p.pid !== L.host && p.online && !p.ready);
     $('btn-online-start').disabled = !inLobby || waiting.length > 0;
 
@@ -146,6 +153,10 @@ const Online = (function () {
     if (!inLobby) status = me.playing ? 'The match is finishing…' : 'A match is being played — you will join the next one.';
     else if (isHost) status = waiting.length ? `Waiting for ${waiting.map(p => p.name).join(', ')} to press Ready` : 'Everyone is ready — start when you like! Empty places are filled with bots.';
     else status = me.ready ? 'Waiting for the host to start…' : 'Choose your player, then press Ready.';
+    if (inLobby) {
+      status = `${gm.name} · ${gm.desc}. ` + status;
+      if (over > 0) status += ` (${over} player${over > 1 ? 's' : ''} won't fit in ${gm.name}: choose a bigger game or they watch.)`;
+    }
     $('lobby-status').textContent = status;
 
     if (picking) markTaken();
@@ -266,9 +277,11 @@ const Online = (function () {
       if (!me.charId && !me.ready) { message('Choose your player first', 'error'); return; }
       Net.send({ t: 'ready', on: !me.ready });
     });
-    const sendOpts = () => Net.send({ t: 'opts', halfDuration: +$('on-half').value, botSkill: +$('on-diff').value });
-    $('on-half').addEventListener('change', sendOpts);
-    $('on-diff').addEventListener('change', sendOpts);
+    const sendOpts = () => Net.send({
+      t: 'opts', halfDuration: +$('on-half').value, botSkill: +$('on-diff').value,
+      mode: $('on-mode').value, fillBots: $('on-bots').checked
+    });
+    ['on-half', 'on-diff', 'on-mode', 'on-bots'].forEach(id => $(id).addEventListener('change', sendOpts));
     on('btn-online-start', () => Net.send({ t: 'start' }));
   }
 

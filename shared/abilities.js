@@ -20,7 +20,7 @@
   'use strict';
   const isNode = typeof module !== 'undefined' && module.exports;
   const S = isNode ? require('./constants.js') : root.Shared;
-  const { FIELD, PHYS } = S;
+  const { PHYS } = S;
 
   const ALL = ['speed', 'kick', 'accuracy', 'pass', 'tackle', 'tackleResist', 'reach', 'catch', 'control'];
   const PASSIVE_ULT = 0.6;   // ultimate % per second, just for being on the pitch
@@ -65,7 +65,7 @@
   const trigger = p => (p.abilities ? p.abilities.ultimate.chargePerTrigger || 20 : 0);
 
   function distToGoal(m, p, api, own) {
-    const gx = own ? api.ownGoalX(p.team) : api.enemyGoalX(p.team);
+    const gx = own ? api.ownGoalX(m, p.team) : api.enemyGoalX(m, p.team);
     return hyp(gx - p.x, p.z);
   }
 
@@ -155,7 +155,7 @@
           // Too slow! The ball pops loose towards Duarte's nearest teammate.
           let near = null, nd = Infinity;
           for (const t of matesOf(m, p)) { const d = dist(t, o); if (d < nd) { nd = d; near = t; } }
-          const yaw = near ? Math.atan2(near.x - o.x, near.z - o.z) : api.attackDir(p.team) > 0 ? Math.PI / 2 : -Math.PI / 2;
+          const yaw = near ? Math.atan2(near.x - o.x, near.z - o.z) : api.attackDir(m, p.team) > 0 ? Math.PI / 2 : -Math.PI / 2;
           api.poke(m, o, yaw, 8);
           matesOf(m, p).forEach(t => buffAll(api, t, 'duelWin', P.win, P.winTime));
           note(m, api, `Duel won! ${o.name} held it too long — ${p.team === 0 ? 'Camelias' : 'Rivals'} +25%`, p.team, p.id);
@@ -170,7 +170,7 @@
       tick(m, p, A, dt, api) {
         const P = prm(A);
         for (const e of enemiesOf(m, p)) {
-          if (api.inOwnBox(p.team, e.x, e.z)) { api.addBuff(e, 'deusArea', 'speed', P.area, 0.15); api.addBuff(e, 'deusArea', 'kick', P.area, 0.15); }
+          if (api.inOwnBox(m, p.team, e.x, e.z)) { api.addBuff(e, 'deusArea', 'speed', P.area, 0.15); api.addBuff(e, 'deusArea', 'kick', P.area, 0.15); }
         }
       },
       bot(m, p, A, api) { const o = owner(m); return o && o.team !== p.team && distToGoal(m, o, api, false) < 20; }
@@ -583,8 +583,9 @@
       const sp = hyp(b.vx, b.vz);
       if (sp < 3) return;
       // Turn the ball's direction towards the goal mouth, a little each sub-step
-      const gx = api.enemyGoalX(mg.team);
-      const tz = Math.max(-FIELD.goalWidth * 0.35, Math.min(FIELD.goalWidth * 0.35, b.z));
+      const gx = api.enemyGoalX(m, mg.team);
+      const gw = m.field.goalWidth;
+      const tz = Math.max(-gw * 0.35, Math.min(gw * 0.35, b.z));
       const want = Math.atan2(gx - b.x, tz - b.z);
       const cur = Math.atan2(b.vx, b.vz);
       let d = want - cur;

@@ -17,23 +17,8 @@
   'use strict';
 
   // ── PITCH ────────────────────────────────────────────────
-  // A 5-a-side "cage" pitch: walls all around, so the ball never goes out.
-  const FIELD = {
-    length: 44,          // goal line to goal line
-    width: 28,           // wall to wall
-    goalWidth: 5.0,
-    goalHeight: 2.2,
-    goalDepth: 1.6,
-    postRadius: 0.07,
-    boxDepth: 8,         // penalty area, measured from the goal line
-    boxWidth: 15,
-    smallBoxDepth: 3,
-    smallBoxWidth: 8,
-    centerRadius: 4,
-    boardHeight: 1.0     // the advertising boards (visual only)
-  };
-  FIELD.halfL = FIELD.length / 2;
-  FIELD.halfW = FIELD.width / 2;
+  // The pitches (sizes, lines, goals) live in shared/maps.js: every
+  // match is played on one of the real Campo das Camélias pitches.
 
   // ── PHYSICS ──────────────────────────────────────────────
   const PHYS = {
@@ -43,6 +28,7 @@
     ballBounce: 0.6,        // how much vertical speed survives a bounce (0..1)
     ballBounceFriction: 0.86, // horizontal speed kept on each bounce
     wallBounce: 0.7,
+    fenceBounce: 0.35,      // the mesh fence around the ground soaks up most of the speed
     postBounce: 0.75,
     rollDecel: 1.6,         // m/s² lost every second while rolling
     rollDamping: 0.22,      // extra slowdown that grows with speed
@@ -111,23 +97,17 @@
     kickoffPause: 1.6,
     halftimePause: 3,
     freekickPause: 1.2,
+    outPause: 0.9,              // ball over a line: play stops this long...
+    restartPause: 1.1,          // ...then the taker waits this long on the spot
+    restartGap: 5,              // opponents keep this far from a kick-in / corner
     snapshotRate: 20            // online: state updates sent per second
   };
 
-  // ── FORMATION (5-a-side: 1-2-1-1) ────────────────────────
-  // x and z are fractions of the half-length / half-width,
-  // written for the HOME team (attacking +x). Away team is mirrored.
-  const FORMATION = [
-    { role: 'GK',  x: -0.92, z: 0 },
-    { role: 'DEF', x: -0.58, z: -0.42 },
-    { role: 'DEF', x: -0.58, z: 0.42 },
-    { role: 'MID', x: -0.30, z: 0 },
-    { role: 'ATK', x: -0.08, z: 0.05 }
-  ];
+  // Formations and game modes are in shared/maps.js too.
 
-  const TEAM_NAMES = ['CAMELIAS', 'RIVALS'];
+  const TEAM_NAMES = ['CAMELIAS', 'RIVALS', 'KEEPER'];
 
-  const api = { FIELD, PHYS, MATCH, FORMATION, TEAM_NAMES };
+  const api = { PHYS, MATCH, TEAM_NAMES };
 
   // Export for Node (require) or attach to window.Shared for the browser.
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

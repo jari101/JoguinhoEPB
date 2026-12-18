@@ -30,6 +30,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const Engine = require('../shared/engine.js');
+const Maps = require('../shared/maps.js');
 const { MATCH } = require('../shared/constants.js');
 const { CHARACTERS: CHARS } = require('../shared/characters.js');
 
@@ -40,8 +41,8 @@ const ROOT = path.resolve(__dirname, '..');
 
 const LIMITS = {
   rooms: 100,            // rooms on this server
-  perRoom: 10,           // humans per room (5 a side)
-  perTeam: 5,
+  perRoom: Maps.MAX_PLAYERS,   // humans per room (up to 10 a side)
+  perTeam: Maps.MAX_PLAYERS / 2,
   msgPerSec: 120,        // a client sends ~60 inputs per second
   maxPayload: 4096,      // bytes per message
   emptyGameGrace: 60000  // keep a match alive this long after everyone left (to reconnect)
@@ -147,7 +148,7 @@ class Room {
     this.nextPid = 1;
     this.hostPid = null;
     this.state = 'lobby';       // lobby | game
-    this.opts = { halfDuration: 300, botSkill: 0.96 };
+    this.opts = { halfDuration: 300, botSkill: 0.96, mode: '5v5', fillBots: true };
     this.match = null;
     this.timer = null;
     this.emptySince = null;
@@ -223,11 +224,17 @@ class Room {
       const free = CHARS.filter(ch => ch.unlocked && !this.charTaken(ch.id, c.team, c.pid));
       c.charId = (free[Math.floor(Math.random() * free.length)] || CHARS[0]).id;
     }
+    // The server spins the wheel: which pitch (and for the 1º campo, the
+    // renovated or the old one) and what time of day.
     this.match = Engine.createMatch({
       humans: players.map(c => ({ key: 'p' + c.pid, name: c.name, charId: c.charId, team: c.team })),
       halfDuration: this.opts.halfDuration,
-      botSkill: this.opts.botSkill
+      botSkill: this.opts.botSkill,
+      mode: this.opts.mode,
+      fillBots: this.opts.fillBots,
+      venue: Maps.pickVenue(Math.random)
     });
+    this.info = Engine.matchInfo(this.match);
     for (const c of players) {
       const p = Engine.playerByKey(this.match, 'p' + c.pid);
       c.playerId = p ? p.id : null;   // null = didn't fit (team full): watches as a spectator
@@ -239,13 +246,13 @@ class Room {
     this.steps = 0;
     const roster = Engine.roster(this.match);
     for (const c of players) {
-      sendJson(c.ws, { t: 'start', roster, you: c.playerId, opts: this.opts, code: this.code });
+      sendJson(c.ws, { t: 'start', roster, you: c.playerId, opts: this.opts, code: this.code, info: this.info });
     }
     this.last = performance.now();
     this.acc = 0;
     this.timer = setInterval(() => this.tick(), 1000 / 60);
     this.broadcastLobby();
-    log(`room ${this.code}: match started (${players.length} human${players.length > 1 ? 's' : ''})`);
+    log(`room ${this.code}: ${this.opts.mode} at ${Maps.venueName(this.info.venue)} (${players.length} human${players.length > 1 ? 's' : ''})`);
     return null;
   }
 
@@ -432,7 +439,7 @@ function handle(client, msg) {
         sendJson(old.ws, { t: 'joined', code, pid: old.pid, secret: old.secret, rejoined: true });
         if (r.state === 'game' && old.playerId !== null) {
           r.toHuman(old);
-          sendJson(old.ws, { t: 'start', roster: Engine.roster(r.match), you: old.playerId, opts: r.opts, code });
+          sendJson(old.ws, { t: 'start', roster: Engine.roster(r.match), you: old.playerId, opts: r.opts, code, info: r.info });
         }
         r.broadcastLobby();
         return old;
@@ -491,6 +498,8 @@ function handle(client, msg) {
       if (!isHost || room.state !== 'lobby') return;
       if (HALF_OPTIONS.includes(+msg.halfDuration)) room.opts.halfDuration = +msg.halfDuration;
       if (SKILL_OPTIONS.includes(+msg.botSkill)) room.opts.botSkill = +msg.botSkill;
+      if (typeof msg.mode === 'string' && Maps.MODES[msg.mode]) room.opts.mode = msg.mode;
+      if (typeof msg.fillBots === 'boolean') room.opts.fillBots = msg.fillBots;
       room.broadcastLobby();
       return;
 

@@ -288,6 +288,7 @@ button, select, input { font: inherit; color: inherit; }
   color: var(--text-dim);
   font-size: 0.85rem;
 }
+.match-options { flex-wrap: wrap; row-gap: 0.6rem; }
 .match-options label { display: flex; align-items: center; gap: 0.6rem; }
 select {
   background: var(--panel-solid);
@@ -398,6 +399,7 @@ select {
 .lobby-me, .lobby-host { display: flex; flex-wrap: wrap; align-items: center; gap: 0.7rem; }
 .lobby-host { padding-top: 0.9rem; border-top: 1px solid var(--line); color: var(--text-dim); font-size: 0.85rem; }
 .lobby-host label { display: flex; align-items: center; gap: 0.5rem; }
+.lobby-host label.check input { width: 18px; height: 18px; accent-color: var(--blue); }
 .lobby-host .btn-primary { margin-left: auto; }
 .btn-ready.on { border-color: var(--green); color: var(--green); background: rgba(61, 220, 132, 0.1); }
 .lobby-status { color: var(--text-dim); font-size: 0.9rem; }
@@ -495,6 +497,32 @@ body.online-pick #match-options { display: none; }
 }
 #timer-display { font-weight: 800; font-size: 1rem; }
 #half-label { font-size: 0.65rem; letter-spacing: 0.16em; color: var(--text-dim); }
+.venue-label {
+  margin-top: 3px;
+  font-size: 0.6rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(234, 240, 255, 0.72);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+.venue-label:empty { display: none; }
+/* One-net games: who may score right now */
+.onenet {
+  margin-top: 5px;
+  padding: 0.2rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  background: rgba(5, 8, 22, 0.8);
+  border: 1px solid var(--line-strong);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.onenet.home { border-color: var(--blue); }
+.onenet.away { border-color: var(--red); }
+.onenet.keeper { border-color: #b8e23a; color: #d8f27a; }
+.onenet.cleared { background: rgba(61, 220, 132, 0.22); border-color: var(--green); color: #b9f5d2; }
+.onenet.mustclear { background: rgba(245, 197, 66, 0.18); border-color: var(--gold); color: var(--gold-hi); }
 
 .minimap {
   position: absolute;
@@ -690,6 +718,9 @@ body.online-pick #match-options { display: none; }
 .help-cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 1.4rem; }
 .help-cols dl { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 0.9rem; font-size: 0.85rem; }
 .help-cols dt { font-weight: 800; color: var(--gold-hi); white-space: nowrap; }
+.help-rules { margin-top: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--line); font-size: 0.84rem; color: var(--text-dim); line-height: 1.45; }
+.help-rules h3 { font-size: 0.8rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text); margin-bottom: 0.35rem; }
+.help-rules b { color: var(--gold-hi); }
 .help-cols dd { color: var(--text-dim); }
 
 .banner {

@@ -10,6 +10,7 @@
 const Game = (function () {
   'use strict';
   const Engine = Shared.Engine;
+  const Maps = Shared.Maps;
   const { MATCH, CHARACTERS } = Shared;
   const $ = id => document.getElementById(id);
 
@@ -29,6 +30,15 @@ const Game = (function () {
   let active = false;     // a match screen (or its result) is showing
   let session = 0;        // changes every match, so old timers can tell they're stale
   let netInfoT = 0;
+  let info = null;        // venue, game mode and pitch size of this match
+
+  // "random" or a fixed choice from the menus → a real venue
+  function resolveVenue(pitch, time) {
+    const v = Maps.pickVenue();
+    if (pitch && pitch !== 'random') { const [map, variant] = pitch.split('/'); v.map = map; v.variant = variant; }
+    if (time && time !== 'random') v.time = time;
+    return Maps.cleanVenue(v);
+  }
 
   // ── START / STOP ──────────────────────────────────────────
   function startOffline(charId, opts = {}) {
@@ -37,8 +47,12 @@ const Game = (function () {
     match = Engine.createMatch({
       humans: [{ key: 'local', name: 'You', charId, team: 0 }],
       halfDuration: opts.halfDuration || MATCH.defaultHalf,
-      botSkill: opts.botSkill || 0.96
+      botSkill: opts.botSkill || 0.96,
+      mode: opts.mode || '5v5',
+      venue: resolveVenue(opts.pitch, opts.time),   // re-rolled every match when "Random"
+      fillBots: true
     });
+    info = Engine.matchInfo(match);
     const me = Engine.playerByKey(match, 'local');
     localId = me.id;
     roster = Engine.roster(match);
@@ -46,11 +60,12 @@ const Game = (function () {
     beginSession(roster[localId]);
   }
 
-  // m = the server's start message { roster, you, opts, code }
+  // m = the server's start message { roster, you, opts, code, info }
   function startOnline(m) {
     if (active) stop();
     mode = 'online';
     match = null;
+    info = m.info;
     roster = m.roster;
     localId = m.you;
     snap = null;
@@ -58,11 +73,11 @@ const Game = (function () {
     beginSession(roster[localId]);
   }
 
-  function beginSession(info) {
+  function beginSession(me) {
     session++;
     active = true;
     scorers = [];
-    myStats = Engine.charById(info.charId).stats;
+    myStats = Engine.charById(me.charId).stats;
     $('pause-note').hidden = mode !== 'online';
     $('btn-resume').textContent = mode === 'online' ? 'Back to the match' : 'Resume';
     $('btn-quit').textContent = mode === 'online' ? 'Leave room' : 'Quit match';
@@ -71,18 +86,23 @@ const Game = (function () {
     $('net-info').hidden = mode !== 'online';
 
     UI.showScreen('game');
-    UI.setupHud(info);
-    Input.reset(Engine.attackDir(info.team) > 0 ? Math.PI / 2 : -Math.PI / 2);
+    UI.setupHud(me);
+    UI.setMatch(info, me.team);
+    Input.reset(Engine.attackDir(info, me.team) > 0 ? Math.PI / 2 : -Math.PI / 2);
     // Wait one frame so the game screen has its real size before WebGL starts.
     requestAnimationFrame(() => {
       Render3D.init($('game-canvas-container'));
       Render3D.setQuality(Input.settings.hq !== false);
+      Render3D.setMatch(info);
       Render3D.setRoster(roster);
       running = true;
       paused = false;
       lastTs = null;
       acc = 0;
       UI.showBanner('KICK-OFF!');
+      const gm = Maps.MODES[info.mode];
+      UI.feed(`📍 <b>${Maps.venueName(info.venue)}</b>${gm ? ' · ' + gm.name : ''}`, 'gold');
+      if (info.oneNet) UI.feed('One net: take the ball back past the big area\'s line before you shoot.', 'gold');
       Sfx.unlock();
       Sfx.startAmbience();
       Sfx.whistle(1);
@@ -201,6 +221,9 @@ const Game = (function () {
   }
 
   // ── EVENTS → HUD ──────────────────────────────────────────
+  const OUT_LABEL = { kickin: 'KICK-IN', corner: 'CORNER', goalkick: 'GOAL KICK', keeper: "KEEPER'S BALL" };
+  const TEAM_WORD = ['Camelias', 'Rivals', 'Keeper'];
+  let noGoalUntil = 0;
   const nameOf = id => (roster && roster[id] ? roster[id].name : '?');
   const teamOf = id => (roster && roster[id] ? roster[id].team : 0);
   const kind = id => (teamOf(id) === 0 ? '' : 'away');
@@ -244,6 +267,24 @@ const Game = (function () {
           UI.showBanner('KICK-OFF!');
           Input.centerCamera();
           Sfx.whistle(1);
+          break;
+        case 'out': {
+          if (performance.now() < noGoalUntil) break;   // "NO GOAL" is still showing
+          const label = OUT_LABEL[ev.kind] || 'OUT';
+          const mine = ev.team === roster[localId].team;
+          UI.showBanner(label, 900, mine);
+          Sfx.whistle(1);
+          break;
+        }
+        case 'nogoal':
+          noGoalUntil = performance.now() + 1300;
+          UI.showBanner('NO GOAL', 1300);
+          UI.feed(`🚫 No goal · ${ev.team === null || ev.team === undefined ? 'nobody had the ball' : TEAM_WORD[ev.team] + ' did not go back past the line'}`, 'gold');
+          Sfx.whistle(2);
+          break;
+        case 'cleared':
+          // Only when the ball was won in front of the line (behind it you can score straight away)
+          if (ev.ahead && ev.team === roster[localId].team) UI.feed('✓ Back past the line, now you can score!', kind(ev.id));
           break;
         case 'halftime': UI.showBanner('HALF TIME', 2600); Sfx.whistle(2); break;
         case 'secondHalf': UI.showBanner('2ND HALF'); Input.centerCamera(); Sfx.whistle(1); break;
@@ -302,7 +343,10 @@ const Game = (function () {
     on('btn-start', () => {
       if (!UI.selectedCharId) return;
       if (Online.picking) return Online.endPick(UI.selectedCharId);
-      startOffline(UI.selectedCharId, { halfDuration: +$('opt-half').value, botSkill: +$('opt-diff').value });
+      startOffline(UI.selectedCharId, {
+        halfDuration: +$('opt-half').value, botSkill: +$('opt-diff').value,
+        mode: $('opt-mode').value, pitch: $('opt-venue').value, time: $('opt-time').value
+      });
     });
     on('btn-play-again', () => {
       const wasOnline = mode === 'online';
@@ -342,6 +386,7 @@ const Game = (function () {
     startOffline, startOnline, stop, pause, resume,
     get isOnline() { return active && mode === 'online'; },
     get match() { return match; },
+    get info() { return info; },
     get localId() { return localId; },
     get snap() { return snap; }
   };
